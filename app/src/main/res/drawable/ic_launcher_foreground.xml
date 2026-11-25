@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Wave mark: the 512 logo centred in the adaptive icon's visible 72dp of 108dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="768"
+    android:viewportHeight="768">
+    <group android:translateX="128" android:translateY="128">
+        <path android:pathData="M256,129V382" android:strokeWidth="44" android:strokeLineCap="round" android:strokeColor="#000000" />
+        <path android:pathData="M153,204L153,307" android:strokeWidth="44" android:strokeLineCap="round" android:strokeColor="#000000" />
+        <path android:pathData="M359,204L359,307" android:strokeWidth="44" android:strokeLineCap="round" android:strokeColor="#000000" />
+    </group>
+</vector>

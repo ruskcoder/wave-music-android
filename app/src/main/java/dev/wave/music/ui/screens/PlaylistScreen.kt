@@ -1,0 +1,102 @@
+package dev.wave.music.ui.screens
+
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
+import dev.wave.music.data.formatTotal
+import dev.wave.music.data.innertube.Thumbs
+import dev.wave.music.ui.components.EmptyState
+import dev.wave.music.ui.components.FrostedPage
+import dev.wave.music.ui.components.Icons
+import dev.wave.music.ui.components.SongRow
+import dev.wave.music.ui.components.artUrl
+import dev.wave.music.ui.menus.ExtraAction
+import dev.wave.music.ui.menus.showLocalPlaylistMenu
+import dev.wave.music.ui.menus.showSongMenu
+import dev.wave.music.ui.nav.LocalApp
+
+/** A playlist stored on this phone. */
+@Composable
+fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues) {
+    val app = LocalApp.current
+    val library by app.library.state.collectAsState()
+    val playlist = library.playlists.firstOrNull { it.id == id }
+    val listState = rememberLazyListState()
+    val signedIn = app.ytm.signedIn
+    BindBar(playlist?.name.orEmpty(), listState, onMore = playlist?.let { p -> { app.showLocalPlaylistMenu(p, signedIn) } })
+    if (playlist == null) {
+        FrostedPage { EmptyState("This playlist was deleted") }
+        return
+    }
+    val query = rememberPageSearch()
+    val search = rememberPageSearchScroll(listState)
+    val art = playlist.songs.firstOrNull()?.let { s -> s.thumbnailUrl?.let { Thumbs.square(it, 1080) } ?: s.artUrl() }
+
+    FrostedPage(art = art) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().pageSearchScroll(search),
+            contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
+        ) {
+            item(key = "header") {
+                ImmersiveHeader(
+                    art = art,
+                    title = playlist.name,
+                    subtitle = AnnotatedString(
+                        "${playlist.songs.size} ${if (playlist.songs.size == 1) "song" else "songs"}" +
+                            if (playlist.totalSec > 0) " • ${formatTotal(playlist.totalSec)}" else "",
+                    ),
+                    metadata = "On this phone",
+                    subtitleDim = true,
+                        onTitleTop = { search.titleTop = it },
+                )
+            }
+            item(key = "actions") {
+                HeaderActions(
+                    onPlay = playlist.songs.takeIf { it.isNotEmpty() }?.let { { app.play(playlist.songs, 0, playlist.name) } },
+                    onShuffle = playlist.songs.takeIf { it.isNotEmpty() }?.let { { app.shuffle(playlist.songs, playlist.name) } },
+                ) {
+                    RoundAction(
+                        Icons.Radio,
+                        onClick = { playlist.songs.firstOrNull()?.let(app.player::startRadio) },
+                        enabled = playlist.songs.isNotEmpty(),
+                        busy = playlist.songs.firstOrNull()?.let { "${it.title} radio" }?.let { it == app.player.radioStarting.collectAsStateWithLifecycle().value } == true,
+                    )
+                }
+            }
+            if (playlist.songs.isEmpty()) {
+                item(key = "empty") { EmptyState("No songs yet", "Add songs from any song's menu.") }
+            }
+            val shown = playlist.songs.withIndex().filter { it.value.matchesQuery(query) }
+            if (playlist.songs.isNotEmpty() && shown.isEmpty()) item(key = "nomatch") { EmptyState(modifier = Modifier.animateItem(), title = "No songs match \"$query\"") }
+            items(shown, key = { "l${it.index}-${it.value.videoId}" }) { (i, song) ->
+                SongRow(
+                    song,
+                    modifier = Modifier.animateItem(),
+                    onClick = { app.play(playlist.songs, i, playlist.name) },
+                    onMore = {
+                        app.showSongMenu(
+                            song,
+                            listOf(ExtraAction(Icons.Trash, "Remove from playlist", destructive = true) { app.library.removeFromLocal(playlist.id, i) }),
+                        )
+                    },
+                )
+            }
+            item(key = "end") { Spacer(Modifier.height(24.dp)) }
+            searchFill(search)
+        }
+    }
+}

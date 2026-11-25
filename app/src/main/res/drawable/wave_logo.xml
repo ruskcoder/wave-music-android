@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Wave mark's three lines alone (no background), for the top bar. Tinted in code. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp"
+    android:height="28dp"
+    android:viewportWidth="250"
+    android:viewportHeight="297">
+    <group android:translateX="-131" android:translateY="-107">
+        <path android:pathData="M256,129V382" android:strokeWidth="44" android:strokeLineCap="round" android:strokeColor="#FFFFFF" />
+        <path android:pathData="M153,204L153,307" android:strokeWidth="44" android:strokeLineCap="round" android:strokeColor="#FFFFFF" />
+        <path android:pathData="M359,204L359,307" android:strokeWidth="44" android:strokeLineCap="round" android:strokeColor="#FFFFFF" />
+    </group>
+</vector>

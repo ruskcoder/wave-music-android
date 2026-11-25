@@ -1,0 +1,510 @@
+package dev.wave.music.ui.settings
+
+import dev.wave.music.ui.menus.askText
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import dev.wave.music.data.SpeedSettings
+import dev.wave.music.data.VideoIds
+import dev.wave.music.ui.Status
+import dev.wave.music.ui.UiState
+import dev.wave.music.ui.components.FrostedPage
+import dev.wave.music.ui.components.GlassPanel
+import dev.wave.music.ui.components.Icons
+import dev.wave.music.ui.components.PillButton
+import dev.wave.music.ui.components.WaveIcon
+import dev.wave.music.ui.components.controlTint
+import dev.wave.music.ui.nav.LocalApp
+import dev.wave.music.ui.nav.LocalNavEntry
+import dev.wave.music.ui.nav.Route
+import dev.wave.music.ui.theme.LocalWaveColors
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+/*
+ * Settings, split into pages like BlueSync's: a frosted page per topic, rows grouped on inset
+ * glass panels, an icon in a pale disc at the start of each row.
+ */
+
+@Composable
+private fun SettingsPage(title: String, contentPadding: PaddingValues, content: @Composable ColumnScope.() -> Unit) {
+    val entry = LocalNavEntry.current
+    val scroll = rememberScrollState()
+    val fade = with(androidx.compose.ui.platform.LocalDensity.current) { 120.dp.toPx() }
+    androidx.compose.runtime.SideEffect { entry?.title = title }
+    androidx.compose.runtime.LaunchedEffect(scroll, entry) {
+        androidx.compose.runtime.snapshotFlow { (scroll.value / fade).coerceIn(0f, 1f) }
+            .collect { entry?.barSolid = it }
+    }
+    FrostedPage {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(scroll)
+                .padding(top = contentPadding.calculateTopPadding() + 8.dp, bottom = contentPadding.calculateBottomPadding() + 32.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun Group(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.padding(bottom = 22.dp)) {
+        if (title != null) {
+            Text(
+                title,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = LocalWaveColors.current.accent,
+                modifier = Modifier.padding(start = 32.dp, end = 32.dp, bottom = 10.dp),
+            )
+        }
+        GlassPanel(content = content)
+    }
+}
+
+@Composable
+private fun SettingsRow(
+    title: String,
+    icon: Int? = null,
+    /** Only the Playback page uses these; every other row is its title alone. */
+    description: String? = null,
+    chevron: Boolean = false,
+    destructive: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    val colors = LocalWaveColors.current
+    val color = if (destructive) Color(0xFFFF5A5F) else colors.content
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 72.dp)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        if (icon != null) {
+            Box(Modifier.size(44.dp).clip(CircleShape).background(controlTint()), contentAlignment = Alignment.Center) {
+                WaveIcon(icon, size = 22.dp, tint = color)
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = color)
+            if (description != null) Text(description, fontSize = 14.sp, lineHeight = 18.sp, color = colors.contentDim)
+        }
+        trailing?.invoke()
+        if (chevron) WaveIcon(Icons.ChevronRight, size = 22.dp, tint = colors.contentDim)
+    }
+}
+
+@Composable
+private fun ToggleRow(title: String, checked: Boolean, icon: Int? = null, description: String? = null, onChange: (Boolean) -> Unit) {
+    val colors = LocalWaveColors.current
+    SettingsRow(
+        title = title,
+        icon = icon,
+        description = description,
+        trailing = {
+            Switch(
+                checked = checked,
+                onCheckedChange = onChange,
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = colors.accent,
+                    checkedThumbColor = colors.onAccent,
+                    checkedBorderColor = colors.accent,
+                    uncheckedTrackColor = controlTint(),
+                ),
+            )
+        },
+        onClick = { onChange(!checked) },
+    )
+}
+
+// ---- Home ----------------------------------------------------------------------------------------
+
+@Composable
+fun SettingsHomeScreen(contentPadding: PaddingValues) {
+    val app = LocalApp.current
+    val colors = LocalWaveColors.current
+    val account by (app.player.getApplication<dev.wave.music.WaveApp>()).account.info.collectAsState()
+    val a = account
+    SettingsPage("Settings", contentPadding) {
+        // Profile: a big centred avatar and name, as in BlueSync.
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 36.dp, bottom = 30.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                Modifier
+                    .size(124.dp)
+                    .clip(CircleShape)
+                    .background(colors.accent.copy(alpha = 0.55f))
+                    .clickable { app.open(Route.Accounts) },
+                contentAlignment = Alignment.Center,
+            ) {
+                val initial = a?.name?.trim()?.firstOrNull()?.uppercaseChar()
+                when {
+                    a?.photo != null -> AsyncImage(a.photo, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    initial != null -> Text(initial.toString(), fontSize = 60.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                    else -> WaveIcon(Icons.User, size = 54.dp, tint = Color.White)
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            Text(
+                a?.name ?: "Not signed in",
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.content,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 24.dp),
+            )
+            a?.email?.let {
+                Spacer(Modifier.height(2.dp))
+                Text(it, fontSize = 14.sp, color = colors.contentDim)
+            }
+        }
+        Group("Account") {
+            SettingsRow("Google account", Icons.Cloud, chevron = true) { app.open(Route.Accounts) }
+        }
+        Group("Listening") {
+            SettingsRow("Playback", Icons.AudioLines, chevron = true) { app.open(Route.Playback) }
+        }
+        Group("Personalize") {
+            SettingsRow("Appearance", Icons.Palette, chevron = true) { app.open(Route.Appearance) }
+        }
+        Group("Integrations") {
+            SettingsRow("Discord", Icons.Gamepad, chevron = true) { app.open(Route.Discord) }
+        }
+        Group("Advanced") {
+            SettingsRow("Developer", Icons.Code, chevron = true) { app.open(Route.Developer) }
+        }
+    }
+}
+
+// ---- Appearance ----------------------------------------------------------------------------------
+
+@Composable
+fun AppearanceScreen(contentPadding: PaddingValues) {
+    val app = LocalApp.current
+    val settings by app.player.settings.collectAsStateWithLifecycle()
+    val ui by app.player.ui.collectAsStateWithLifecycle()
+    SettingsPage("Appearance", contentPadding) {
+        Group("Theme") {
+            ToggleRow(
+                "Dark theme",
+                settings.darkTheme,
+                icon = if (settings.darkTheme) Icons.Moon else Icons.Sun,
+            ) { on -> app.player.updateSettings { it.copy(darkTheme = on) } }
+        }
+        Text(
+            "Accent color",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = LocalWaveColors.current.accent,
+            modifier = Modifier.padding(start = 28.dp, bottom = 8.dp),
+        )
+        AccentPicker(settings = settings, hasArt = ui.artSeed != null, onChange = app.player::updateSettings)
+    }
+}
+
+// ---- Playback ------------------------------------------------------------------------------------
+
+private class SpeedOption(
+    val title: String,
+    val detail: String,
+    val isOn: (SpeedSettings) -> Boolean,
+    val set: (SpeedSettings, Boolean) -> SpeedSettings,
+)
+
+private val qualityOptions = listOf(
+    SpeedOption("Low-data audio", "~50 kbps Opus instead of ~160 kbps. About a third of the data.", { it.lowData }, { s, v -> s.copy(lowData = v) }),
+    SpeedOption("Small artwork", "Smaller artwork everywhere, including the player.", { it.smallThumbnails }, { s, v -> s.copy(smallThumbnails = v) }),
+)
+
+private val speedOptions = listOf(
+    SpeedOption("Cache stream URLs", "Reuse a resolved URL until it expires and skip extraction on replays.", { it.cacheUrls }, { s, v -> s.copy(cacheUrls = v) }),
+    SpeedOption("Fast start buffer", "Start after 250 ms of audio instead of 2.5 s.", { it.fastStart }, { s, v -> s.copy(fastStart = v) }),
+    SpeedOption("Chunked range requests", "Download in 512 KB ranges to avoid throttling.", { it.chunkedRanges }, { s, v -> s.copy(chunkedRanges = v) }),
+    SpeedOption("Audio disk cache", "Keep 200 MB of audio so replays don't touch the network.", { it.diskCache }, { s, v -> s.copy(diskCache = v) }),
+    SpeedOption("Pre-warm connections", "Open connections to YouTube at launch.", { it.prewarm }, { s, v -> s.copy(prewarm = v) }),
+    SpeedOption("Resolve on paste", "Start extracting as soon as a valid ID is entered in the test field.", { it.resolveOnPaste }, { s, v -> s.copy(resolveOnPaste = v) }),
+)
+
+@Composable
+fun PlaybackScreen(contentPadding: PaddingValues) {
+    val app = LocalApp.current
+    val settings by app.player.settings.collectAsStateWithLifecycle()
+    val ui by app.player.ui.collectAsStateWithLifecycle()
+    SettingsPage("Playback", contentPadding) {
+        Group("Quality") {
+            qualityOptions.forEach { o -> ToggleRow(o.title, o.isOn(settings), description = o.detail) { on -> app.player.updateSettings { o.set(it, on) } } }
+        }
+        Group("Loading speed") {
+            speedOptions.forEach { o -> ToggleRow(o.title, o.isOn(settings), description = o.detail) { on -> app.player.updateSettings { o.set(it, on) } } }
+        }
+        Group("Storage") {
+            SettingsRow("Clear URL and audio caches", Icons.Trash, description = ui.notice, destructive = true) { app.player.clearCaches() }
+        }
+    }
+}
+
+// ---- Accounts ------------------------------------------------------------------------------------
+
+@Composable
+fun AccountsScreen(contentPadding: PaddingValues) {
+    val app = LocalApp.current
+    val colors = LocalWaveColors.current
+    val wave = app.player.getApplication<dev.wave.music.WaveApp>()
+    val account by wave.account.info.collectAsState()
+    val library by app.library.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    val signedIn = wave.account.signedIn
+    SettingsPage("Accounts", contentPadding) {
+        if (!signedIn) {
+            Group {
+                Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(64.dp).clip(CircleShape).background(controlTint()), contentAlignment = Alignment.Center) {
+                        WaveIcon(Icons.Cloud, size = 30.dp, tint = colors.content)
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text("Link your Google account", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = colors.content)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Sign in to YouTube Music to see your playlists here. Playlists you make while signed in are saved to your account, so they sync everywhere. Signed out, playlists stay on this phone.",
+                        fontSize = 14.sp,
+                        color = colors.contentDim,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    PillButton("Sign in with Google", Icons.LogIn, onClick = { app.open(Route.Login) }, primary = true)
+                }
+            }
+        } else {
+            Group("Google account") {
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val a = account
+                    if (a?.photo != null) {
+                        AsyncImage(a.photo, null, contentScale = ContentScale.Crop, modifier = Modifier.size(56.dp).clip(CircleShape))
+                    } else {
+                        Box(Modifier.size(56.dp).clip(CircleShape).background(controlTint()), contentAlignment = Alignment.Center) {
+                            WaveIcon(Icons.User, size = 26.dp, tint = colors.content)
+                        }
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(a?.name ?: "Signed in", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = colors.content)
+                        a?.email?.let { Text(it, fontSize = 13.sp, color = colors.contentDim) }
+                    }
+                }
+            }
+            Group("YouTube Music") {
+                val settings by app.player.settings.collectAsStateWithLifecycle()
+                ToggleRow("Sync watch history", settings.syncHistory, icon = Icons.History) { on ->
+                    app.player.updateSettings { it.copy(syncHistory = on) }
+                }
+            }
+            Group {
+                SettingsRow("Sign out", Icons.LogOut, destructive = true) {
+                    wave.account.signOut()
+                    app.library.clearAccount()
+                    app.toast("Signed out")
+                    app.navigator.pop()
+                }
+            }
+        }
+    }
+}
+
+// ---- Developer -----------------------------------------------------------------------------------
+
+@Composable
+fun DeveloperScreen(contentPadding: PaddingValues) {
+    val app = LocalApp.current
+    val colors = LocalWaveColors.current
+    val ui by app.player.ui.collectAsStateWithLifecycle()
+    val clipboard = LocalClipboardManager.current
+    SettingsPage("Developer", contentPadding) {
+        Group("Playback test") {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(controlTint())
+                        .padding(start = 14.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f).padding(vertical = 14.dp)) {
+                        if (ui.input.isEmpty()) Text("YouTube video ID or link", fontSize = 15.sp, color = colors.contentDim)
+                        BasicTextField(
+                            value = ui.input,
+                            onValueChange = app.player::onInputChange,
+                            singleLine = true,
+                            textStyle = TextStyle(fontFamily = dev.wave.music.ui.theme.Lexend, fontSize = 15.sp, color = colors.content),
+                            cursorBrush = SolidColor(colors.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(onGo = { app.player.play() }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Text(
+                        "Paste",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.accent,
+                        modifier = Modifier.clip(CircleShape).clickable { clipboard.getText()?.text?.let(app.player::onInputChange) }.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton("Play", Icons.PlayFilled, onClick = app.player::play, primary = VideoIds.parse(ui.input) != null)
+                    PillButton(if (ui.isPlaying) "Pause" else "Resume", null, onClick = app.player::togglePause)
+                }
+                ui.error?.let { Text(it, fontSize = 13.sp, color = Color(0xFFFF5A5F)) }
+            }
+        }
+        if (ui.status != Status.Idle) {
+            Group("Stream stats") { Stats(ui) }
+        }
+    }
+}
+
+@Composable
+private fun Stats(ui: UiState) {
+    val colors = LocalWaveColors.current
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            AsyncImage(ui.thumbnailUrl, null, contentScale = ContentScale.Crop, modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)))
+            Column(Modifier.weight(1f)) {
+                Text(ui.title ?: "Looking up…", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.content, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                ui.streamLabel?.let { Text(it, fontSize = 12.sp, color = colors.contentDim) }
+                Text(ui.status.label, fontSize = 12.sp, color = colors.content)
+            }
+        }
+        if (ui.status == Status.Resolving || ui.status == Status.Buffering) {
+            LinearProgressIndicator(Modifier.fillMaxWidth(), color = colors.accent)
+        }
+        Stat("Wait for stream URL", ui.resolveWaitMs?.let(::formatMs), ui.resolveSource)
+        Stat("Extraction time", ui.extractionMs?.let(::formatMs))
+        Stat("Tap → first audio", ui.timeToAudioMs?.let(::formatMs))
+        Stat("Downloaded", formatBytes(ui.networkBytes))
+        Stat("Read from disk cache", formatBytes(ui.cacheBytes))
+    }
+}
+
+@Composable
+private fun Stat(label: String, value: String?, detail: String? = null) {
+    val colors = LocalWaveColors.current
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(label, fontSize = 14.sp, color = colors.contentDim, modifier = Modifier.weight(1f))
+        Text(listOfNotNull(value ?: "—", detail).joinToString(" · "), fontSize = 14.sp, color = colors.content, textAlign = TextAlign.End)
+    }
+}
+
+private fun formatMs(ms: Long): String =
+    if (ms < 1000) "$ms ms" else String.format(Locale.US, "%.2f s", ms / 1000.0)
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+    else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+}
+
+// ---- Discord -------------------------------------------------------------------------------------
+
+@Composable
+fun DiscordScreen(contentPadding: PaddingValues) {
+    val app = LocalApp.current
+    val discord = app.player.getApplication<dev.wave.music.WaveApp>().discord
+    val state by discord.state.collectAsState()
+    SettingsPage("Discord", contentPadding) {
+        Group("Rich Presence") {
+            ToggleRow(
+                "Show what you're listening to",
+                state.enabled && state.signedIn,
+                icon = Icons.Gamepad,
+            ) { on ->
+                if (on && !state.signedIn) app.open(Route.DiscordLogin) else discord.setEnabled(on)
+            }
+            SettingsRow(
+                "Application ID",
+                Icons.Code,
+                chevron = true,
+            ) {
+                app.askText("Discord application ID", state.applicationId.orEmpty()) { discord.setApplicationId(it) }
+            }
+        }
+        Group("Account") {
+            if (state.signedIn) {
+                SettingsRow(
+                    state.username ?: "Signed in",
+                    Icons.User,
+                )
+                SettingsRow("Sign out of Discord", Icons.LogOut, destructive = true) {
+                    discord.signOut()
+                    app.toast("Signed out of Discord")
+                }
+            } else {
+                SettingsRow("Sign in to Discord", Icons.LogIn, chevron = true) {
+                    app.open(Route.DiscordLogin)
+                }
+            }
+        }
+        Text(
+            "Discord has no official status API for phones, so this signs in as you, the way other Android music apps do. Discord's terms don't allow this, so use it at your own risk.",
+            fontSize = 13.sp,
+            color = LocalWaveColors.current.contentDim,
+            modifier = Modifier.padding(horizontal = 32.dp),
+        )
+    }
+}
