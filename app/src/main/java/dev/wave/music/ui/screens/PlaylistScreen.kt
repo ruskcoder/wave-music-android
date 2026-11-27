@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
@@ -43,7 +44,16 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues) {
     }
     val query = rememberPageSearch()
     val search = rememberPageSearchScroll(listState)
+    // A phone playlist keeps songs in the order they were added, oldest first.
+    var sort by rememberSort("local:$id", dev.wave.music.data.SortOrder(dev.wave.music.data.SongSort.DateAdded, descending = false))
+    val sorted = androidx.compose.runtime.remember(playlist.songs, sort) {
+        dev.wave.music.data.sortSongs(playlist.songs.withIndex().toList(), sort, newestFirst = false) { it.value }
+    }
+    val sortedSongs = sorted.map { it.value }
     val art = playlist.songs.firstOrNull()?.let { s -> s.thumbnailUrl?.let { Thumbs.square(it, 1080) } ?: s.artUrl() }
+    // Row art fetched ahead of the scroll, in sorted order, so a fast fling doesn't land on grey.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(sorted) { dev.wave.music.ui.components.prefetchRowArt(context, sortedSongs) }
 
     FrostedPage(art = art) {
         LazyColumn(
@@ -61,13 +71,14 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues) {
                     ),
                     metadata = "On this phone",
                     subtitleDim = true,
-                        onTitleTop = { search.titleTop = it },
+                    onTitleTop = { search.titleTop = it },
+                    trailing = if (playlist.songs.size > 1) ({ SortButton(sort) { sort = it } }) else null,
                 )
             }
             item(key = "actions") {
                 HeaderActions(
-                    onPlay = playlist.songs.takeIf { it.isNotEmpty() }?.let { { app.play(playlist.songs, 0, playlist.name) } },
-                    onShuffle = playlist.songs.takeIf { it.isNotEmpty() }?.let { { app.shuffle(playlist.songs, playlist.name) } },
+                    onPlay = sortedSongs.takeIf { it.isNotEmpty() }?.let { { app.play(sortedSongs, 0, playlist.name) } },
+                    onShuffle = sortedSongs.takeIf { it.isNotEmpty() }?.let { { app.shuffle(sortedSongs, playlist.name) } },
                 ) {
                     RoundAction(
                         Icons.Radio,
@@ -80,13 +91,14 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues) {
             if (playlist.songs.isEmpty()) {
                 item(key = "empty") { EmptyState("No songs yet", "Add songs from any song's menu.") }
             }
-            val shown = playlist.songs.withIndex().filter { it.value.matchesQuery(query) }
+            val shown = sorted.filter { it.value.matchesQuery(query) }
             if (playlist.songs.isNotEmpty() && shown.isEmpty()) item(key = "nomatch") { EmptyState(modifier = Modifier.animateItem(), title = "No songs match \"$query\"") }
-            items(shown, key = { "l${it.index}-${it.value.videoId}" }) { (i, song) ->
+            items(shown, key = { "l${it.index}-${it.value.videoId}" }) { entry ->
+                val (i, song) = entry
                 SongRow(
                     song,
                     modifier = Modifier.animateItem(),
-                    onClick = { app.play(playlist.songs, i, playlist.name) },
+                    onClick = { app.play(sortedSongs, sorted.indexOf(entry).coerceAtLeast(0), playlist.name) },
                     onMore = {
                         app.showSongMenu(
                             song,

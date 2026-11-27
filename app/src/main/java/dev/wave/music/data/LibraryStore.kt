@@ -174,6 +174,13 @@ class LibraryStore(
             return
         }
         _state.update { it.copy(syncing = true, syncError = null) }
+        // The list saved on the phone shows at once (the spinner by "YouTube Music" says it's
+        // still refreshing); the fresh one replaces it when it arrives.
+        if (_state.value.accountPlaylists.isEmpty()) {
+            ytm.saved { libraryPlaylists() }?.let { saved ->
+                _state.update { if (it.accountPlaylists.isEmpty()) it.copy(accountPlaylists = pendingCreated.values.toList() + saved) else it }
+            }
+        }
         val result = runCatching { ytm.libraryPlaylists() }.map { list ->
             // Playlists made here that the server's list doesn't have yet stay at the top.
             list.forEach { pendingCreated.remove(it.id) }
@@ -181,14 +188,20 @@ class LibraryStore(
         }
         _state.update {
             it.copy(
-                accountPlaylists = result.getOrDefault(it.accountPlaylists),
+                // An empty answer while there were playlists is far more likely a bad response
+                // than every playlist deleted at once: keep what's shown.
+                accountPlaylists = result.getOrNull()?.takeIf { list -> list.isNotEmpty() || it.accountPlaylists.isEmpty() } ?: it.accountPlaylists,
                 syncing = false,
                 syncError = result.exceptionOrNull()?.let { e -> "Couldn't load your YouTube Music playlists (${e.message})" },
             )
         }
+        if (result.isSuccess) {
+            val snapshot = _state.value
+            scope.launch(Dispatchers.IO) { write(snapshot) }
+        }
     }
 
-    fun clearAccount() = _state.update { it.copy(accountPlaylists = emptyList(), syncError = null) }
+    fun clearAccount() = mutate { it.copy(accountPlaylists = emptyList(), syncError = null) }
 
     // ---- Storage -----------------------------------------------------------------------------
 
@@ -205,6 +218,9 @@ class LibraryStore(
             .put("albums", JSONArray(s.albums.map(::albumJson)))
             .put("artists", JSONArray(s.artists.map { JSONObject().put("id", it.id).put("title", it.title).put("subtitle", it.subtitle).put("thumbnail", it.thumbnail) }))
             .put("recent", JSONArray(s.recentSearches))
+            // The account's playlists as last loaded, so the library shows them straight away on
+            // the next launch while they refresh.
+            .put("account", JSONArray(s.accountPlaylists.map { JSONObject().put("id", it.id).put("title", it.title).put("subtitle", it.subtitle).put("thumbnail", it.thumbnail) }))
         val tmp = File(file.parentFile, "library.json.tmp")
         tmp.writeText(root.toString())
         tmp.renameTo(file)
@@ -223,6 +239,9 @@ class LibraryStore(
                     ArtistItem(it.getString("id"), it.getString("title"), it.optString("subtitle"), it.optStringOrNull("thumbnail"))
                 },
                 recentSearches = root.optJSONArray("recent")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty(),
+                accountPlaylists = root.objects("account").map {
+                    PlaylistItem(it.getString("id"), it.optString("title"), it.optString("subtitle"), it.optStringOrNull("thumbnail"))
+                },
             )
         }.getOrNull()
     }

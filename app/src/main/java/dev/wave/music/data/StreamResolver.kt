@@ -102,7 +102,9 @@ class StreamResolver(context: Context) {
             if (useCache) {
                 cached(key)?.let { return@withContext it.copy(fromCache = true, extractionMs = 0) }
             }
-            if (useCache && !preferFallback) {
+            // One extraction per song at a time, shared: a tap on a song the search preload is
+            // still extracting waits for that one instead of starting over.
+            if (!preferFallback) {
                 val job = inFlight.computeIfAbsent(key) { scope.async { extractAndStore(videoId, lowData, key, false) } }
                 job.invokeOnCompletion { inFlight.remove(key, job) }
                 return@withContext job.await()

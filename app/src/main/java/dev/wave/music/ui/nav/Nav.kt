@@ -1,5 +1,8 @@
 package dev.wave.music.ui.nav
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,7 +45,17 @@ sealed interface Route {
     ) : Route
     data class LocalPlaylist(val id: String) : Route
     data class Grid(val ref: BrowseRef, val title: String) : Route
+    /** A page of YouTube Music shelves, e.g. one mood or genre. */
+    data class Browse(val ref: BrowseRef, val title: String) : Route
+    data object LikedSongs : Route
+    data object History : Route
+    data object MoodsAndGenres : Route
+    data object Charts : Route
     data object Settings : Route
+    data object WhatsNew : Route
+    data class WhatsNewEntry(val key: String) : Route
+    data object Lyrics : Route
+    data object Backup : Route
     data object Appearance : Route
     data object Playback : Route
     data object Accounts : Route
@@ -52,7 +65,7 @@ sealed interface Route {
     data object DiscordLogin : Route
 
     /** Settings and login pages cover the tab bar. */
-    val fullScreen: Boolean get() = this is Settings || this is Appearance || this is Playback || this is Accounts || this is Developer || this is Login || this is Discord || this is DiscordLogin
+    val fullScreen: Boolean get() = this is Settings || this is WhatsNew || this is WhatsNewEntry || this is Lyrics || this is Backup || this is Appearance || this is Playback || this is Accounts || this is Developer || this is Login || this is Discord || this is DiscordLogin
 
     /** Sign-in pages built on a WebView, which breaks when recorded into a haze layer. */
     val isWebView: Boolean get() = this is Login || this is DiscordLogin
@@ -69,6 +82,8 @@ class NavEntry(val id: Int, val route: Route) {
     /** 0 = transparent bar over a header image, 1 = full glass. Pages without a header keep 1. */
     var barSolid by mutableFloatStateOf(1f)
     var onMore: (() -> Unit)? by mutableStateOf(null)
+    /** Extra icon buttons the page puts in its bar, before the search and more buttons. */
+    var actions: (@Composable () -> Unit)? by mutableStateOf(null)
     /** The page lists songs the bar can filter: shows a search button. */
     var searchable by mutableStateOf(false)
     /** What's typed in the bar's search field; null while the bar shows the title. */
@@ -151,6 +166,14 @@ class AppController(
         toast(if (songs.size == 1) "Added to queue" else "Added ${songs.size} songs to queue")
     }
 
+    /** Likes or unlikes [song] (mirrored to YouTube Music when signed in). */
+    fun toggleLike(song: Song) {
+        val liked = wave.likes.toggle(song)
+        toast(if (liked) "Added to Liked songs" else "Removed from Liked songs")
+    }
+
+    val wave: dev.wave.music.WaveApp get() = player.getApplication()
+
     fun toast(message: String) = onToast(message)
     fun openQueue() = onOpenQueue()
 }
@@ -171,20 +194,62 @@ class Retry {
 
 sealed interface Load<out T> {
     data object Loading : Load<Nothing>
-    data class Ready<T>(val value: T) : Load<T>
+    /** [refreshing]: [value] is the saved copy and the fresh one is still loading. */
+    data class Ready<T>(val value: T, val refreshing: Boolean = false) : Load<T>
     data class Failed(val message: String) : Load<Nothing>
 }
 
-/** Runs [block] when [key] changes (or on retry) and exposes the result as [Load]. */
+/**
+ * Runs [block] when [key] changes (or on retry) and exposes the result as [Load]. With [saved],
+ * its result (the copy saved on the phone) shows first, marked refreshing, while [block] fetches
+ * the fresh one; a failed refresh keeps the saved copy up.
+ */
 @Composable
-fun <T> rememberLoad(key: Any?, retry: Retry = remember { Retry() }, block: suspend () -> T): Load<T> {
+fun <T> rememberLoad(
+    key: Any?,
+    retry: Retry = remember { Retry() },
+    saved: (suspend () -> T?)? = null,
+    block: suspend () -> T,
+): Load<T> {
     var state by remember(key) { mutableStateOf<Load<T>>(Load.Loading) }
+    val entry = LocalNavEntry.current
     LaunchedEffect(key, retry.tick) {
-        if (state !is Load.Ready) state = Load.Loading
-        state = runCatching { block() }.fold(
+        // Results that land while the page is still sliding in wait for the slide to finish:
+        // composing a whole song list mid-slide stalled the animation part way through.
+        suspend fun settled() {
+            if (entry != null) androidx.compose.runtime.snapshotFlow { entry.visibility.isIdle }.first { it }
+        }
+        val current = state
+        if (current is Load.Ready) {
+            state = current.copy(refreshing = true)
+        } else {
+            state = Load.Loading
+            saved?.let { s ->
+                runCatching { withContext(Dispatchers.Default) { s() } }.getOrNull()?.let {
+                    settled()
+                    state = Load.Ready(it, refreshing = true)
+                }
+            }
+        }
+        // Off the main thread: parsing a big page (a long playlist) would drop frames while the
+        // page slides in.
+        val result = runCatching { withContext(Dispatchers.Default) { block() } }
+        settled()
+        val shown = state
+        state = result.fold(
             onSuccess = { Load.Ready(it) },
-            onFailure = { Load.Failed(it.message ?: it.javaClass.simpleName) },
+            onFailure = {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                if (shown is Load.Ready) shown.copy(refreshing = false) else Load.Failed(it.message ?: it.javaClass.simpleName)
+            },
         )
     }
     return state
+}
+
+/** [rememberLoad] for YouTube Music pages: the saved copy at once, then the fresh page. */
+@Composable
+fun <T> rememberPageLoad(key: Any?, retry: Retry = remember { Retry() }, block: suspend dev.wave.music.data.innertube.YouTubeMusic.() -> T): Load<T> {
+    val ytm = LocalApp.current.ytm
+    return rememberLoad(key, retry, saved = { ytm.saved(block) }) { ytm.block() }
 }

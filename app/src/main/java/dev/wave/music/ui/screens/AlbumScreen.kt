@@ -31,6 +31,7 @@ import dev.wave.music.ui.nav.LocalApp
 import dev.wave.music.ui.nav.Load
 import dev.wave.music.ui.nav.Retry
 import dev.wave.music.ui.nav.rememberLoad
+import dev.wave.music.ui.nav.rememberPageLoad
 import dev.wave.music.ui.theme.LocalWaveColors
 
 @Composable
@@ -38,7 +39,7 @@ fun AlbumScreen(id: String, preview: AlbumItem?, contentPadding: PaddingValues) 
     val app = LocalApp.current
     val colors = LocalWaveColors.current
     val retry = remember { Retry() }
-    val load = rememberLoad(id, retry) { app.ytm.album(id) }
+    val load = rememberPageLoad(id, retry) { album(id) }
     val page = (load as? Load.Ready)?.value
     val listState = rememberLazyListState()
     val libraryState by app.library.state.collectAsState()
@@ -61,6 +62,7 @@ fun AlbumScreen(id: String, preview: AlbumItem?, contentPadding: PaddingValues) 
                     subtitle = AnnotatedString(artists.joinToString(", ") { it.name }),
                     metadata = listOfNotNull(page?.type ?: preview?.type, page?.year ?: preview?.year, page?.stats).joinToString(" • "),
                     loading = load is Load.Loading,
+                    refreshing = (load as? Load.Ready)?.refreshing == true,
                     onSubtitleClick = artists.firstOrNull { it.id != null }?.let { a -> { app.openArtist(a.id!!) } },
                 )
             }

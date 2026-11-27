@@ -52,6 +52,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
@@ -97,6 +98,7 @@ import dev.wave.music.ui.player.QueueSheet
 import dev.wave.music.ui.player.QueueController
 import dev.wave.music.ui.player.LocalQueue
 import dev.wave.music.ui.player.rememberPlayerSheetState
+import dev.wave.music.ui.components.backdropColors
 import dev.wave.music.ui.screens.AlbumScreen
 import dev.wave.music.ui.screens.ArtistScreen
 import dev.wave.music.ui.screens.GridScreen
@@ -221,7 +223,13 @@ fun WaveShell(viewModel: PlayerViewModel) {
         if (tab != Tab.Search.ordinal && search.played) search.clear()
     }
 
+    // The colours of the backdrop's blurred art, for swipe actions over the tabs.
+    val backdropColors = dev.wave.music.ui.components.rememberBackdropColors(
+        art = if (hasMedia && settings.backgroundStyle == dev.wave.music.data.BackgroundStyle.Artwork) ui.thumbnailUrl ?: ui.artworkUrl else null,
+        zoom = 1.25f,
+    )
     CompositionLocalProvider(
+        dev.wave.music.ui.components.LocalBackdropColors provides backdropColors,
         LocalApp provides app,
         LocalQueue provides queue,
         LocalNowPlaying provides NowPlaying(
@@ -230,6 +238,7 @@ fun WaveShell(viewModel: PlayerViewModel) {
             loading = slowLoading,
         ),
         dev.wave.music.ui.components.LocalDownloads provides downloadStates,
+        dev.wave.music.ui.components.LocalPlayingArtColor provides ui.artDominant?.let { androidx.compose.ui.graphics.Color(it) },
     ) {
         BoxWithConstraints(
             Modifier
@@ -243,6 +252,24 @@ fun WaveShell(viewModel: PlayerViewModel) {
             val collapsedBound = navInset + (if (tabBarShown) TabBarHeight else 0.dp) + MiniPlayerGap + MiniPlayerHeight
             val sheet = rememberPlayerSheetState(collapsedBound = collapsedBound, expandedBound = maxHeight)
             collapsePlayer.value = { if (!sheet.isCollapsed) sheet.collapseSoft() }
+
+            // How far the open tab is scrolled, for the top bar's frost. Tabs start at the top
+            // when switched to (their scroll isn't kept), so it resets with the tab.
+            val rootScroll = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+            LaunchedEffect(tab) { rootScroll.floatValue = 0f }
+            val rootScrollConnection = remember {
+                object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+                    override fun onPostScroll(
+                        consumed: androidx.compose.ui.geometry.Offset,
+                        available: androidx.compose.ui.geometry.Offset,
+                        source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
+                    ): androidx.compose.ui.geometry.Offset {
+                        rootScroll.floatValue = (rootScroll.floatValue - consumed.y).coerceAtLeast(0f)
+                        return androidx.compose.ui.geometry.Offset.Zero
+                    }
+                }
+            }
+            val barFadePx = with(androidx.compose.ui.platform.LocalDensity.current) { 56.dp.toPx() }
 
             // 0 = tab bar showing, 1 = pushed off screen (settings pages).
             val tabBarHidden by animateFloatAsState(if (tabBarShown) 0f else 1f, tween(280), label = "tabBar")
@@ -258,8 +285,18 @@ fun WaveShell(viewModel: PlayerViewModel) {
             Box(
                 Modifier
                     .fillMaxSize()
+                    .nestedScroll(rootScrollConnection)
+                    .backdropColors(backdropColors)
                     .hazeSource(hazeState, zIndex = 0f),
             ) {
+                // Part of layer 0, so the bars and pushed pages frost over it like the tabs.
+                AppBackdrop(
+                    style = settings.backgroundStyle,
+                    artUrl = if (hasMedia) ui.thumbnailUrl ?: ui.artworkUrl else null,
+                    seed = ui.artSeed,
+                    dark = ui.artTintDark,
+                    light = ui.artTintLight,
+                )
                 CompositionLocalProvider(LocalFrostLayer provides FrostLayer(hazeState, 0f)) {
                     AnimatedContent(
                         targetState = tab,
@@ -295,6 +332,7 @@ fun WaveShell(viewModel: PlayerViewModel) {
                     hazeState = hazeState,
                     search = search,
                     onSettings = { app.open(Route.Settings) },
+                    solid = { (rootScroll.floatValue / barFadePx).coerceIn(0f, 1f) },
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
             }
@@ -411,6 +449,7 @@ fun WaveShell(viewModel: PlayerViewModel) {
             QueueSheet(controller = queue, hazeState = hazeState)
             MenuHost(menus, hazeState)
             DialogHost(menus, hazeState)
+            dev.wave.music.ui.menus.PopupHost(menus, hazeState)
         }
     }
 }
@@ -423,6 +462,15 @@ private fun Page(entry: NavEntry, contentPadding: PaddingValues) {
         is Route.OnlinePlaylist -> OnlinePlaylistScreen(r.id, r.params, r.preview, r.title, contentPadding, r.subtitle, r.heroArt)
         is Route.LocalPlaylist -> LocalPlaylistScreen(r.id, contentPadding)
         is Route.Grid -> GridScreen(r.ref, r.title, contentPadding)
+        is Route.Browse -> dev.wave.music.ui.screens.BrowseSectionsScreen(r.ref, r.title, contentPadding)
+        Route.LikedSongs -> dev.wave.music.ui.screens.LikedSongsScreen(contentPadding)
+        Route.History -> dev.wave.music.ui.screens.HistoryScreen(contentPadding)
+        Route.MoodsAndGenres -> dev.wave.music.ui.screens.MoodsScreen(contentPadding)
+        Route.Charts -> dev.wave.music.ui.screens.ChartsScreen(contentPadding)
+        Route.Lyrics -> dev.wave.music.ui.settings.LyricsSettingsScreen(contentPadding)
+        Route.WhatsNew -> dev.wave.music.ui.settings.WhatsNewScreen(contentPadding)
+        is Route.WhatsNewEntry -> dev.wave.music.ui.settings.WhatsNewDetailScreen(r.key, contentPadding)
+        Route.Backup -> dev.wave.music.ui.settings.BackupScreen(contentPadding)
         Route.Settings -> SettingsHomeScreen(contentPadding)
         Route.Appearance -> AppearanceScreen(contentPadding)
         Route.Playback -> PlaybackScreen(contentPadding)
@@ -435,12 +483,27 @@ private fun Page(entry: NavEntry, contentPadding: PaddingValues) {
 }
 
 @Composable
-private fun RootBar(tab: Tab, hazeState: HazeState, search: SearchController, onSettings: () -> Unit, modifier: Modifier = Modifier) {
+private fun RootBar(
+    tab: Tab,
+    hazeState: HazeState,
+    search: SearchController,
+    onSettings: () -> Unit,
+    solid: () -> Float,
+    modifier: Modifier = Modifier,
+) {
     val colors = LocalWaveColors.current
+    Box(modifier.fillMaxWidth()) {
+    // Clear at the top of the tab; the glass frosts in as the tab scrolls, as on pushed pages.
+    val s = solid()
+    Box(
+        Modifier
+            .matchParentSize()
+            .graphicsLayer { alpha = (solid() * 4f).coerceAtMost(1f) }
+            .then(if (s > 0f) Modifier.glass(hazeState, rememberGlassStyle(progress = s), maxZ = 0f) else Modifier),
+    )
     Row(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
-            .glass(hazeState, rememberGlassStyle(), maxZ = 0f)
             .statusBarsPadding()
             .height(TopBarHeight)
             .padding(start = if (tab == Tab.Search) 12.dp else 20.dp, end = if (tab == Tab.Search) 12.dp else 8.dp),
@@ -451,8 +514,13 @@ private fun RootBar(tab: Tab, hazeState: HazeState, search: SearchController, on
             return@Row
         }
         if (tab == Tab.Home) {
-            // The Wave mark's three lines, white (dark text colour on a light theme).
-            WaveIcon(dev.wave.music.R.drawable.wave_logo, size = 26.dp, tint = if (colors.isDark) androidx.compose.ui.graphics.Color.White else colors.content)
+            // The Wave mark, white (dark text colour on a light theme), at its own wide shape.
+            androidx.compose.material3.Icon(
+                androidx.compose.ui.res.painterResource(dev.wave.music.R.drawable.wave_logo),
+                contentDescription = null,
+                modifier = Modifier.size(width = 29.4.dp, height = 26.dp),
+                tint = if (colors.isDark) androidx.compose.ui.graphics.Color.White else colors.content,
+            )
             Spacer(Modifier.width(10.dp))
             Text("Wave", fontFamily = Lexend, fontWeight = FontWeight.Bold, fontSize = 28.sp, color = colors.content)
         } else Text(
@@ -464,8 +532,9 @@ private fun RootBar(tab: Tab, hazeState: HazeState, search: SearchController, on
         )
         Spacer(Modifier.weight(1f))
         if (tab == Tab.Home) {
-            IconCircle(Icons.Settings, onClick = onSettings, tint = colors.content, iconSize = 24.dp)
+            IconCircle(Icons.More, onClick = onSettings, tint = colors.content, iconSize = 24.dp)
         }
+    }
     }
 }
 
@@ -542,6 +611,7 @@ private fun PageBar(entry: NavEntry, hazeState: HazeState, z: Float, onBack: () 
                                 .weight(1f)
                                 .graphicsLayer { alpha = if (entry.route.fullScreen) 1f else entry.barSolid },
                         )
+                        entry.actions?.invoke()
                         if (entry.searchable) IconCircle(Icons.Search, onClick = { entry.query = "" }, tint = colors.content)
                         entry.onMore?.let { more -> IconCircle(Icons.More, onClick = more, tint = colors.content) }
                     }
@@ -591,7 +661,7 @@ private fun TabBar(selected: Tab, hazeState: HazeState, onSelect: (Tab) -> Unit,
     Row(
         modifier
             .fillMaxWidth()
-            .glass(hazeState, rememberGlassStyle())
+            .glass(hazeState, rememberGlassStyle(tint = 0.65f))
             .navigationBarsPadding()
             .height(TabBarHeight),
         horizontalArrangement = Arrangement.SpaceEvenly,

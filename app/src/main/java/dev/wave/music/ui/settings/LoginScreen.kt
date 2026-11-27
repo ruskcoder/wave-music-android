@@ -74,6 +74,7 @@ fun LoginScreen(contentPadding: PaddingValues) {
                                 val info = runCatching { wave.ytm.account() }.getOrNull()
                                 wave.account.setInfo(info)
                                 app.library.refreshAccount()
+                                wave.likes.refresh()
                                 app.toast(info?.name?.let { "Signed in as $it" } ?: "Signed in")
                             }
                             app.navigator.pop()

@@ -58,7 +58,7 @@ class SheetDragState internal constructor(
             onDismiss()
         } else {
             settle?.cancel()
-            settle = scope.launch { animate(offset, 0f, animationSpec = spring()) { v, _ -> offset = v } }
+            settle = scope.launch { animate(offset, 0f, animationSpec = WaveMotion.sheet()) { v, _ -> offset = v } }
         }
     }
 

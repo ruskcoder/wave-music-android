@@ -42,6 +42,7 @@ import dev.wave.music.data.innertube.Thumbs
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import dev.wave.music.ui.components.rememberArtRequest
+import dev.wave.music.ui.components.artUrl
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -97,7 +98,17 @@ internal fun onArtColors(): OnArt {
  * Scaled up slightly so the blur doesn't pull in transparent edges.
  */
 @Composable
-internal fun BoxScope.ArtBackdrop(url: String?, blur: Dp, scrim: Color, onError: () -> Unit = {}) {
+internal fun BoxScope.ArtBackdrop(url: String?, blur: Dp, scrim: Color, fallback: String? = null, onError: () -> Unit = {}) {
+    // The list's own copy of the art (already in memory) underneath, so the pill never shows
+    // its empty colour while the larger picture loads.
+    if (fallback != null && fallback != url) {
+        AsyncImage(
+            model = fallback,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.matchParentSize().graphicsLayer { scaleX = 1.08f; scaleY = 1.08f }.blur(blur),
+        )
+    }
     // Crossfades between songs instead of cutting.
     dev.wave.music.ui.components.CrossfadeImage(
         key = url,
@@ -159,6 +170,8 @@ fun MiniPlayer(ui: UiState, onTogglePlay: () -> Unit, onNext: () -> Unit) {
     val playing = arrived != null || ui.isPlaying
     val ended = arrived == null && ui.status == Status.Ended
     val shownArt = arrived?.let(::artOf) ?: ui.thumbnailUrl
+    // The playing song's art as list rows load it (in memory already when it was tapped there).
+    val shownFallback = (arrived ?: queue.songs.getOrNull(queue.index)?.takeIf { it.videoId == ui.currentId })?.artUrl()
     // Neighbours come from the queue, which may already have moved on while a swipe lands.
     val nextShown = next.takeIf { arrived == null }
     val previousShown = previous.takeIf { arrived == null }
@@ -191,13 +204,14 @@ fun MiniPlayer(ui: UiState, onTogglePlay: () -> Unit, onNext: () -> Unit) {
                         onDragEnd = {
                             val v = tracker.calculateVelocity().x
                             val x = offset.value
-                            val settle = spring<Float>(stiffness = Spring.StiffnessMediumLow)
+                            // No bounce, starting from the finger's speed so the pill glides on.
+                            val settle = spring<Float>(dampingRatio = 1f, stiffness = 340f, visibilityThreshold = 0.5f)
                             scope.launch {
                                 val target = nextNow
                                 val back = previousNow
                                 when {
-                                    x < 0 && target != null && (x < -width * 0.3f || v < -800f) -> {
-                                        offset.animateTo(-step(), settle)
+                                    x < 0 && target != null && (x < -width * 0.5f || (v < -1100f && x < -width * 0.12f)) -> {
+                                        offset.animateTo(-step(), settle, initialVelocity = v * 0.6f)
                                         // The incoming pill now sits exactly where the current one
                                         // was; it becomes the current pill (same composition, so
                                         // its picture stays loaded) and the offset resets.
@@ -205,13 +219,13 @@ fun MiniPlayer(ui: UiState, onTogglePlay: () -> Unit, onNext: () -> Unit) {
                                         offset.snapTo(0f)
                                         skip()
                                     }
-                                    x > 0 && back != null && (x > width * 0.3f || v > 800f) -> {
-                                        offset.animateTo(step(), settle)
+                                    x > 0 && back != null && (x > width * 0.5f || (v > 1100f && x > width * 0.12f)) -> {
+                                        offset.animateTo(step(), settle, initialVelocity = v * 0.6f)
                                         arrived = back
                                         offset.snapTo(0f)
                                         app.player.playAt(index - 1)
                                     }
-                                    else -> offset.animateTo(0f, settle)
+                                    else -> offset.animateTo(0f, settle, initialVelocity = v * 0.6f)
                                 }
                             }
                         },
@@ -221,7 +235,9 @@ fun MiniPlayer(ui: UiState, onTogglePlay: () -> Unit, onNext: () -> Unit) {
                         val cur = offset.value
                         // Nothing on that side: resist instead of sliding off.
                         val blocked = (cur + amount < 0 && nextNow == null) || (cur + amount > 0 && previousNow == null)
-                        scope.launch { offset.snapTo(cur + if (blocked) amount * 0.25f else amount) }
+                        // Heavier than the finger, so a song change takes a deliberate flick
+                        // (or a long pull), not a brush.
+                        scope.launch { offset.snapTo(cur + amount * if (blocked) 0.25f else 0.6f) }
                     }
                 },
         ) {
@@ -242,6 +258,7 @@ fun MiniPlayer(ui: UiState, onTogglePlay: () -> Unit, onNext: () -> Unit) {
                     val isCurrent = song == null
                     SongPill(
                         art = if (isCurrent) shownArt else artOf(song!!),
+                        fallback = if (isCurrent) shownFallback else song!!.artUrl(),
                         inset = inset,
                         on = on,
                         // Forward: the next pill slides in over the current one, which stays
@@ -260,6 +277,7 @@ fun MiniPlayer(ui: UiState, onTogglePlay: () -> Unit, onNext: () -> Unit) {
                         if (isCurrent) {
                             SongStrip(
                                 art = shownArt,
+                                fallback = shownFallback,
                                 title = shown?.title ?: ui.title ?: "Loading…",
                                 subtitle = shown?.artist ?: ui.artist ?: ui.status.label,
                                 loading = shown == null && loading,
@@ -275,6 +293,7 @@ fun MiniPlayer(ui: UiState, onTogglePlay: () -> Unit, onNext: () -> Unit) {
                             // they're only a picture of what's coming, so they don't take taps.
                             SongStrip(
                                 art = artOf(song!!),
+                                fallback = song.artUrl(),
                                 title = song.title,
                                 subtitle = song.artist,
                                 loading = false,
@@ -300,6 +319,7 @@ private val PillGap = 6.dp
 @Composable
 private fun SongPill(
     art: String?,
+    fallback: String?,
     inset: Color,
     on: OnArt,
     zIndex: Float,
@@ -314,7 +334,7 @@ private fun SongPill(
             .clip(CircleShape)
             .background(inset),
     ) {
-        ArtBackdrop(art, blur = 24.dp, scrim = on.scrim)
+        ArtBackdrop(art, blur = 24.dp, scrim = on.scrim, fallback = fallback)
         content()
     }
 }
@@ -327,13 +347,17 @@ private fun artOf(song: dev.wave.music.data.Song): String =
  * When it's ready the cover grows back out to fill the ring's space.
  */
 @Composable
-private fun SongArt(art: String?, loading: Boolean, on: OnArt) {
+private fun SongArt(art: String?, fallback: String?, loading: Boolean, on: OnArt) {
     val artSize by animateDpAsState(
         targetValue = if (loading) 42.dp else 52.dp,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "miniArt",
     )
     Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+        val shape = Modifier.size(artSize).clip(CircleShape).background(on.button)
+        if (fallback != null && fallback != art) {
+            AsyncImage(model = fallback, contentDescription = null, contentScale = ContentScale.Crop, modifier = shape)
+        }
         AsyncImage(
             model = rememberArtRequest(art),
             contentDescription = null,
@@ -341,7 +365,8 @@ private fun SongArt(art: String?, loading: Boolean, on: OnArt) {
             modifier = Modifier
                 .size(artSize)
                 .clip(CircleShape)
-                .background(on.button),
+                // The empty colour only when there's no list copy showing underneath.
+                .then(if (fallback == null || fallback == art) Modifier.background(on.button) else Modifier),
         )
         androidx.compose.animation.AnimatedVisibility(visible = loading, enter = fadeIn(), exit = fadeOut()) {
             CircularProgressIndicator(
@@ -358,6 +383,7 @@ private fun SongArt(art: String?, loading: Boolean, on: OnArt) {
 @Composable
 private fun SongStrip(
     art: String?,
+    fallback: String?,
     title: String,
     subtitle: String,
     loading: Boolean,
@@ -370,7 +396,7 @@ private fun SongStrip(
     modifier: Modifier = Modifier,
 ) {
     Row(modifier.fillMaxSize().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        SongArt(art, loading, on)
+        SongArt(art, fallback, loading, on)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
             Text(

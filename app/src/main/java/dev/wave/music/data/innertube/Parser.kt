@@ -423,6 +423,28 @@ internal object Parser {
         return songs to continuation(panel)
     }
 
+    fun moods(json: JSONObject): List<MoodGroup> =
+        findAll(json.o("contents") ?: json, "gridRenderer").mapNotNull { grid ->
+            val title = grid.o("header", "gridHeaderRenderer", "title").text().orEmpty()
+            val items = grid.arr("items").mapNotNull { it.o("musicNavigationButtonRenderer") }.mapNotNull { b ->
+                val name = b.o("buttonText").text() ?: return@mapNotNull null
+                val browse = b.o("clickCommand", "browseEndpoint") ?: return@mapNotNull null
+                val id = browse.str("browseId") ?: return@mapNotNull null
+                val color = b.o("solid").takeIf { it?.has("leftStripeColor") == true }?.optLong("leftStripeColor")?.toInt()
+                MoodItem(name, color, BrowseRef(id, browse.str("params")))
+            }
+            if (items.isEmpty()) null else MoodGroup(title, items)
+        }
+
+    fun charts(json: JSONObject): ChartsPage {
+        val sections = homePage(json).sections
+        val countries = findAll(json.opt("frameworkUpdates"), "musicFormBooleanChoice")
+            .mapNotNull { it.str("opaqueToken") }
+            .distinct()
+        val selected = findFirst(json.o("contents"), "musicSortFilterButtonRenderer").o("title").text()
+        return ChartsPage(sections, countries, selected)
+    }
+
     fun account(json: JSONObject): AccountInfo? {
         val h = findFirst(json, "activeAccountHeaderRenderer") ?: return null
         return AccountInfo(

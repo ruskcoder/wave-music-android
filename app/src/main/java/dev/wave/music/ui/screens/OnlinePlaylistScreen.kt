@@ -38,6 +38,7 @@ import dev.wave.music.ui.nav.LocalApp
 import dev.wave.music.ui.nav.Load
 import dev.wave.music.ui.nav.Retry
 import dev.wave.music.ui.nav.rememberLoad
+import dev.wave.music.ui.nav.rememberPageLoad
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -83,7 +84,7 @@ fun OnlinePlaylistScreen(
     val retry = remember { Retry() }
     // Shown from the cache at once when opened before, then refreshed in the background.
     val cacheKey = "$id|$params"
-    val load = rememberLoad(id to params, retry) { app.ytm.playlist(id, params).also { PlaylistCache[cacheKey] = it } }
+    val load = rememberPageLoad(id to params, retry) { playlist(id, params).also { PlaylistCache[cacheKey] = it } }
     val page = (load as? Load.Ready)?.value ?: PlaylistCache[cacheKey]
     val listState = rememberLazyListState()
 
@@ -99,7 +100,7 @@ fun OnlinePlaylistScreen(
                 val token = continuation ?: return@collect
                 if (loadingMore || last < listState.layoutInfo.totalItemsCount - 6) return@collect
                 loadingMore = true
-                runCatching { app.ytm.playlistMore(token) }.onSuccess { more ->
+                runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { app.ytm.playlistMore(token) } }.onSuccess { more ->
                     val have = songs.map { it.videoId }.toHashSet()
                     songs += more.items.filterIsInstance<SongItem>().map { it.song }.filter { have.add(it.videoId) }
                     continuation = more.continuation.takeIf { more.items.isNotEmpty() }
@@ -108,16 +109,38 @@ fun OnlinePlaylistScreen(
             }
     }
 
+    // Row art fetched ahead of the scroll, so a fast fling doesn't land on grey squares. Runs
+    // again as more songs load; art already on the phone is skipped by the cache.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(page, songs.size) {
+        if (songs.isNotEmpty()) dev.wave.music.ui.components.prefetchRowArt(context, songs.toList())
+    }
+
     val title = titleOverride ?: page?.title ?: preview?.title.orEmpty()
     val thumbnail = page?.thumbnail ?: preview?.thumbnail
     // Opened from an artist ("Top songs"): reuse the artist banner, already in the image cache,
     // at the artist header's shape, so the hero shows at once instead of loading again.
     val art = heroArt ?: thumbnail
     val item = PlaylistItem(id, title, page?.author ?: preview?.subtitle.orEmpty(), thumbnail)
-    BindBar(title, listState, onMore = { app.showPlaylistMenu(item, owned = page?.editable == true) })
+    BindBar(title, listState, onMore = {
+        // Every song already here: the menu needn't load them again.
+        app.showPlaylistMenu(item, owned = page?.editable == true, songs = if (page != null && continuation == null) songs.toList() else null)
+    })
     val loading = page == null && load is Load.Loading
+    // The saved (or this session's) copy is up and the fresh one is still on its way.
+    val refreshing = page != null && (load is Load.Loading || (load as? Load.Ready)?.refreshing == true)
     val query = rememberPageSearch()
     val search = rememberPageSearchScroll(listState)
+    // YouTube's Liked songs list newest first; other playlists in the order songs were added.
+    val newestFirst = id == "LM"
+    var sort by rememberSort("playlist:$id", dev.wave.music.data.SortOrder(dev.wave.music.data.SongSort.DateAdded, descending = newestFirst))
+    // Re-sorted only when the songs or the sort change, not on every recomposition.
+    val sorted by remember(songs, sort) {
+        androidx.compose.runtime.derivedStateOf { dev.wave.music.data.sortSongs(songs.withIndex().toList(), sort, newestFirst) { it.value } }
+    }
+    // Keyed like [sorted]: a new page brings a new song list, and this must follow it (keyed on
+    // nothing, it kept reading the first, empty list and taps played nothing).
+    val sortedSongs by remember(songs, sort) { androidx.compose.runtime.derivedStateOf { sorted.map { it.value } } }
 
     FrostedPage(art = art) {
         LazyColumn(
@@ -137,6 +160,7 @@ fun OnlinePlaylistScreen(
                         loading = loading,
                         showMetadata = false,
                         onTitleTop = { search.titleTop = it },
+                        refreshing = refreshing,
                     )
                 } else {
                     // The same two lines loading and loaded: title, then song count and length.
@@ -150,13 +174,15 @@ fun OnlinePlaylistScreen(
                         showMetadata = false,
                         subtitleDim = true,
                         onTitleTop = { search.titleTop = it },
+                        trailing = if (songs.size > 1) ({ SortButton(sort) { sort = it } }) else null,
+                        refreshing = refreshing,
                     )
                 }
             }
             item(key = "actions") {
                 HeaderActions(
-                    onPlay = songs.takeIf { it.isNotEmpty() }?.let { { app.play(songs.toList(), 0, title) } },
-                    onShuffle = songs.takeIf { it.isNotEmpty() }?.let { { app.shuffle(songs.toList(), title) } },
+                    onPlay = sortedSongs.takeIf { it.isNotEmpty() }?.let { { app.play(sortedSongs, 0, title) } },
+                    onShuffle = sortedSongs.takeIf { it.isNotEmpty() }?.let { { app.shuffle(sortedSongs, title) } },
                 ) {
                     RoundAction(
                         Icons.Radio,
@@ -171,13 +197,14 @@ fun OnlinePlaylistScreen(
                 page == null -> item(key = "loading") { SkeletonList() }
                 else -> {
                     if (songs.isEmpty()) item(key = "empty") { EmptyState("This playlist is empty") }
-                    val shown = songs.withIndex().filter { it.value.matchesQuery(query) }
+                    val shown = sorted.filter { it.value.matchesQuery(query) }
                     if (songs.isNotEmpty() && shown.isEmpty()) item(key = "nomatch") { EmptyState(modifier = Modifier.animateItem(), title = "No songs match \"$query\"") }
-                    items(shown, key = { "p${it.index}-${it.value.videoId}" }) { (i, song) ->
+                    items(shown, key = { "p${it.index}-${it.value.videoId}" }) { entry ->
+                        val song = entry.value
                         SongRow(
                             song,
                             modifier = Modifier.animateItem(),
-                            onClick = { app.play(songs.toList(), i, title) },
+                            onClick = { app.play(sortedSongs, sorted.indexOf(entry).coerceAtLeast(0), title) },
                             onMore = {
                                 val extras = if (page?.editable == true && song.setVideoId != null) {
                                     listOf(

@@ -72,6 +72,8 @@ data class UiState(
     val artTintLight: Int? = null,
     /** Most colourful swatch of the artwork; seeds the "Album art" accent. */
     val artSeed: Int? = null,
+    /** The artwork's most common colour (its largest swatch); the list swipe-action background. */
+    val artDominant: Int? = null,
     /** Video ID of the song loaded now, to highlight it in lists. */
     val currentId: String? = null,
     /** Where the queue came from, e.g. a playlist name. Shown in the full player. */
@@ -99,6 +101,12 @@ data class UiState(
 /** Off, the whole queue over again, or the current song on repeat. */
 enum class LoopMode { Off, All, One }
 
+/**
+ * A sleep timer: pause at [endsAtElapsed] (SystemClock.elapsedRealtime), or when the song playing
+ * now ends ([endOfSong]).
+ */
+data class SleepTimer(val endsAtElapsed: Long?, val endOfSong: Boolean)
+
 /** The play queue as the queue sheet shows it. */
 data class QueueState(val songs: List<Song> = emptyList(), val index: Int = -1, val name: String? = null)
 
@@ -112,10 +120,48 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
-    private var player: ExoPlayer? = null
-    /** Source factory of [player] and the audio item it plays, to merge a video stream in. */
+    /**
+     * The ExoPlayer, kept from one song to the next so songs follow each other without a new
+     * player (and its audio track) being built each time. Rebuilt only when a setting it's built
+     * with changes, or handed off during a crossfade.
+     */
+    private var exo: ExoPlayer? = null
+    private var exoKey: String? = null
+    /** Source factory of [exo], to merge a video stream in. */
     private var sources: androidx.media3.exoplayer.source.MediaSource.Factory? = null
+    private var stats = PlaybackStats()
+    /** Lifts quiet songs when volume normalization is on (on [exo]'s audio session). */
+    private var enhancer: android.media.audiofx.LoudnessEnhancer? = null
+
+    /** [exo] while a song is loaded in it; null between songs (while the next one resolves). */
+    private var player: ExoPlayer? = null
     private var audioItem: MediaItem? = null
+
+    /**
+     * The song after this one, resolved ahead of time. For gapless playback it's also queued in
+     * the player ([inPlayer]), which moves on to it without a gap; with crossfade on it's held
+     * here until the overlap starts.
+     */
+    private class QueuedNext(val index: Int, val id: String, val stream: ResolvedStream, var inPlayer: Boolean = false)
+    private var queuedNext: QueuedNext? = null
+    private var nextJob: Job? = null
+    private var nextTarget: String? = null
+
+    /** The previous song's player while it fades out under the next one. */
+    private class Outgoing(val player: ExoPlayer, val enhancer: android.media.audiofx.LoudnessEnhancer?, val job: Job)
+    private var outgoing: Outgoing? = null
+
+    // Volume is the product of these: the mini player's swipe-away fade, crossfade or sleep
+    // fades, and the song's loudness normalization.
+    private var userVolume = 1f
+    private var fadeFactor = 1f
+    private var normGain = 1f
+    private var fadeJob: Job? = null
+    private var loudnessJob: Job? = null
+
+    /** The sleep timer, or null when none is set. */
+    val sleepTimer = MutableStateFlow<SleepTimer?>(null)
+    private var sleepJob: Job? = null
     /** Song whose video stream is merged into [player] (it may be disabled for now). */
     private var videoAttachedFor: String? = null
     private var videoJob: Job? = null
@@ -135,7 +181,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun setVideoFullscreen(on: Boolean) {
         videoFullscreen.value = on && videoPlayer.value != null
     }
-    private var stats = PlaybackStats()
     private var ticker: Job? = null
     private var playJob: Job? = null
     private var tapAtMs = 0L
@@ -240,6 +285,29 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }.distinct().filter { it != queueSongs[queueIndex].videoId }
         if (ids.isNotEmpty()) wave.preloader.preloadQueue(ids)
+        // Their pictures too (and the song before, for a swipe back): the full player's
+        // artwork, the mini player's and the backdrop's, so a song change shows them at once.
+        val around = ids.take(2) + listOfNotNull(queueSongs.getOrNull(queueIndex - 1)?.videoId)
+        around.forEach { id -> preloadArt(id) }
+    }
+
+    private val artPreloaded = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    private fun preloadArt(id: String) {
+        if (!artPreloaded.add(id)) return
+        val art = known[id]?.thumbnailUrl
+        val app = getApplication<Application>()
+        listOf(
+            artworkUrlFor(id, art),
+            art?.let { Thumbs.square(it, 226) } ?: Thumbnails.url(id, small = true),
+        ).distinct().forEach { url ->
+            app.imageLoader.enqueue(
+                ImageRequest.Builder(app)
+                    .data(url)
+                    .transformations(dev.wave.music.ui.components.TrimLetterbox)
+                    .build(),
+            )
+        }
     }
 
     /** Fetches [videoId] into the cache ahead of a tap (the top search result). */
@@ -247,7 +315,99 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Player volume, 0..1: swiping the mini player away fades the song out. */
     fun setVolume(volume: Float) {
-        player?.volume = volume.coerceIn(0f, 1f)
+        userVolume = volume.coerceIn(0f, 1f)
+        applyVolume()
+    }
+
+    private fun applyVolume() {
+        player?.volume = (userVolume * fadeFactor * normGain).coerceIn(0f, 1f)
+    }
+
+    /** Turns loud songs down and lifts quiet ones, from YouTube's loudness for [id]. */
+    private fun applyLoudness(id: String) {
+        loudnessJob?.cancel()
+        if (!settings.value.normalizeVolume) {
+            setGainFor(null)
+            return
+        }
+        val cached = wave.loudness.cached(id)
+        setGainFor(cached)
+        if (cached == null) {
+            loudnessJob = viewModelScope.launch {
+                val db = wave.loudness.get(id)
+                if (_ui.value.currentId == id) setGainFor(db)
+            }
+        }
+    }
+
+    private fun setGainFor(db: Double?) {
+        normGain = dev.wave.music.data.LoudnessStore.attenuation(db)
+        val boost = dev.wave.music.data.LoudnessStore.boostMb(db)
+        enhancer?.let { e ->
+            runCatching {
+                e.setTargetGain(boost)
+                e.enabled = boost > 0
+            }
+        }
+        applyVolume()
+    }
+
+    /** Ramps [fadeFactor] to [to] over [ms], then runs [then]. */
+    private fun fadeTo(to: Float, ms: Long, then: () -> Unit = {}) {
+        fadeJob?.cancel()
+        val from = fadeFactor
+        fadeJob = viewModelScope.launch {
+            val steps = (ms / 50).coerceAtLeast(1)
+            for (i in 1..steps) {
+                delay(50)
+                fadeFactor = from + (to - from) * i / steps
+                applyVolume()
+            }
+            fadeFactor = to
+            applyVolume()
+            then()
+        }
+    }
+
+    // ---- Sleep timer ----
+
+    /** Pauses after [minutes], fading out over the last few seconds. */
+    fun setSleepTimer(minutes: Int) {
+        sleepJob?.cancel()
+        val total = minutes * 60_000L
+        sleepTimer.value = SleepTimer(SystemClock.elapsedRealtime() + total, endOfSong = false)
+        sleepJob = viewModelScope.launch {
+            delay((total - SLEEP_FADE_MS).coerceAtLeast(0))
+            val p = player
+            if (p != null && p.wantsToPlay()) {
+                fadeTo(0f, SLEEP_FADE_MS) {
+                    player?.pause()
+                    fadeFactor = 1f
+                    applyVolume()
+                }
+            }
+            sleepTimer.value = null
+        }
+        prepareNext()
+    }
+
+    /** Pauses when the song playing now ends (the next one loads, paused). */
+    fun sleepAtEndOfSong() {
+        sleepJob?.cancel()
+        sleepTimer.value = SleepTimer(null, endOfSong = true)
+        // No gapless or crossfade into the next song while this is set.
+        prepareNext()
+    }
+
+    fun cancelSleepTimer() {
+        sleepJob?.cancel()
+        sleepTimer.value = null
+        if (fadeFactor < 1f && outgoing == null) {
+            fadeJob?.cancel()
+            fadeFactor = 1f
+            applyVolume()
+        }
+        prepareNext()
     }
 
     /**
@@ -316,7 +476,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     // ---- Media session: the system notification, lock screen and headset buttons ----
 
     private val sessionPlayer = SessionPlayer(this)
-    private val session: MediaSession = MediaSession.Builder(application, sessionPlayer)
+    private val session: androidx.media3.session.MediaLibraryService.MediaLibrarySession =
+        androidx.media3.session.MediaLibraryService.MediaLibrarySession.Builder(
+            application,
+            sessionPlayer,
+            dev.wave.music.player.AutoLibrary(wave) { this },
+        )
         .setSessionActivity(
             PendingIntent.getActivity(
                 application,
@@ -374,6 +539,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 if (id == null || st.status == Status.Resolving) synced = null
                 if (id == null || id == synced || st.status != Status.Playing) return@collect
                 synced = id
+                wave.history.record(
+                    known[id] ?: Song(id, st.title.orEmpty(), st.artist.orEmpty(), (st.durationMs / 1000).toInt(), thumbnailUrl = st.thumbnailUrl),
+                )
                 if (!settings.value.syncHistory || !wave.ytm.signedIn) return@collect
                 launch(Dispatchers.IO) {
                     runCatching { wave.ytm.addToHistory(id) }
@@ -406,6 +574,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         restoreQueue()
+        // The home-screen widget shows the song and whether it's playing.
+        viewModelScope.launch {
+            _ui.collect { st -> dev.wave.music.widget.WaveWidget.update(getApplication(), st) }
+        }
         // Saves the position now and then while playing, and as soon as playback pauses.
         viewModelScope.launch {
             var wasPlaying = false
@@ -441,7 +613,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** Plays [songs] in order starting at [index]. */
-    fun playQueue(songs: List<Song>, index: Int, name: String) {
+    /** [autoplay] false loads the first song paused (the mini player shows, nothing plays). */
+    fun playQueue(songs: List<Song>, index: Int, name: String, autoplay: Boolean = true) {
+        android.util.Log.i("WavePlayback", "playQueue ${songs.size} songs, index $index, \"$name\", autoplay $autoplay")
         if (songs.isEmpty()) return
         radioJob?.cancel()
         radioContinuation = null
@@ -450,19 +624,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             // Shuffle on: the tapped song plays first, the rest follow in random order.
             unshuffled = songs
             queueSongs = listOf(songs[start]) + songs.filterIndexed { i, _ -> i != start }.shuffled()
-            setQueue(queueSongs.map { it.videoId }, 0, name)
+            setQueue(queueSongs.map { it.videoId }, 0, name, autoplay)
         } else {
             unshuffled = null
             queueSongs = songs
-            setQueue(songs.map { it.videoId }, start, name)
+            setQueue(songs.map { it.videoId }, start, name, autoplay)
         }
     }
 
-    private fun setQueue(ids: List<String>, index: Int, name: String) {
+    private fun setQueue(ids: List<String>, index: Int, name: String, autoplay: Boolean = true) {
         queueIndex = index
         queueName = name
         publishQueue()
-        startPlayback(ids[index])
+        startPlayback(ids[index], autoplay = autoplay)
     }
 
     private fun publishQueue() {
@@ -471,12 +645,213 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _queue.value = QueueState(queueSongs, queueIndex, queueName)
         _ui.update { it.copy(hasNext = queueIndex + 1 < queue.size || (loopMode.value == LoopMode.All && queue.isNotEmpty())) }
         scheduleQueueSave()
+        syncQueuedNext()
     }
+
+    // ---- The next song, ready ahead of time (gapless and crossfade) ----
+
+    private fun nextIndex(): Int? {
+        if (queueIndex !in queueSongs.indices || loopMode.value == LoopMode.One) return null
+        return when {
+            queueIndex + 1 < queueSongs.size -> queueIndex + 1
+            loopMode.value == LoopMode.All && queueSongs.size > 1 -> 0
+            else -> null
+        }
+    }
+
+    /** After a queue edit, re-prepares the next song if it's no longer the one ready. */
+    private fun syncQueuedNext() {
+        if (player == null) return
+        val idx = nextIndex()
+        val expected = idx?.let { queueSongs[it].videoId }
+        val q = queuedNext
+        if (q != null && q.id == expected && q.index == idx) return
+        if (q == null && nextJob?.isActive == true && nextTarget == "$idx:$expected") return
+        prepareNext()
+    }
+
+    /** Resolves the next song while this one plays; for gapless playback it's queued in the player too. */
+    private fun prepareNext() {
+        nextJob?.cancel()
+        nextTarget = null
+        dropQueuedNext()
+        val p = player ?: return
+        if (sleepTimer.value?.endOfSong == true) return
+        val idx = nextIndex() ?: return
+        val song = queueSongs[idx]
+        val forId = _ui.value.currentId
+        nextTarget = "$idx:${song.videoId}"
+        nextJob = viewModelScope.launch {
+            // The song that's starting gets the network first.
+            delay(1_500)
+            val stream = streamFor(song.videoId).getOrNull() ?: return@launch
+            if (settings.value.normalizeVolume) launch { wave.loudness.get(song.videoId) }
+            if (player !== p || _ui.value.currentId != forId || nextIndex() != idx || queueSongs.getOrNull(idx)?.videoId != song.videoId) return@launch
+            val q = QueuedNext(idx, song.videoId, stream)
+            queuedNext = q
+            if (gaplessAllowed(song)) {
+                p.addMediaItem(audioItemFor(song.videoId, stream))
+                q.inPlayer = true
+            }
+        }
+    }
+
+    /** Crossfade needs the next song kept out of the player; so does video, which is merged in. */
+    private fun gaplessAllowed(next: Song): Boolean =
+        settings.value.crossfadeSec <= 0 && !(videoMode.value && (next.isVideo || _ui.value.isVideo))
+
+    private fun dropQueuedNext() {
+        val q = queuedNext ?: return
+        queuedNext = null
+        val p = player ?: return
+        if (q.inPlayer) {
+            val from = p.currentMediaItemIndex + 1
+            if (from < p.mediaItemCount) p.removeMediaItems(from, p.mediaItemCount)
+        }
+    }
+
+    /** The player moved on to the queued song by itself: the gapless hand-over. */
+    private fun advanceGapless(q: QueuedNext) {
+        val p = player ?: return
+        queuedNext = null
+        val finished = p.currentMediaItemIndex
+        if (finished > 0) p.removeMediaItems(0, finished)
+        queueIndex = q.index
+        enterSong(q.id, q.stream)
+        publishQueue()
+        applyLoudness(q.id)
+        extendRadioIfNeeded()
+        preloadAhead()
+    }
+
+    /** Starts the overlap into the next song once this one is within the crossfade of its end. */
+    private fun maybeCrossfade(p: ExoPlayer) {
+        val fadeMs = settings.value.crossfadeSec * 1000L
+        if (fadeMs <= 0 || outgoing != null) return
+        val q = queuedNext ?: return
+        if (q.inPlayer || sleepTimer.value?.endOfSong == true || loopMode.value == LoopMode.One) return
+        if (!p.isPlaying || videoPlayer.value != null) return
+        val duration = p.duration
+        if (duration == androidx.media3.common.C.TIME_UNSET || duration < fadeMs * 2) return
+        if (duration - p.currentPosition > fadeMs) return
+        val next = queueSongs.getOrNull(q.index) ?: return
+        if (videoMode.value && next.isVideo) return
+        crossfadeInto(q, fadeMs)
+    }
+
+    private fun crossfadeInto(q: QueuedNext, fadeMs: Long) {
+        val old = player ?: return
+        stallJob?.cancel()
+        ticker?.cancel()
+        nextJob?.cancel()
+        old.removeListener(listener)
+        // The old player lets go of audio focus, or the new one taking it would pause it.
+        old.setAudioAttributes(old.audioAttributes, false)
+        val oldEnhancer = enhancer
+        exo = null
+        exoKey = null
+        sources = null
+        enhancer = null
+        player = null
+        queuedNext = null
+        val startVolume = old.volume
+        val job = viewModelScope.launch {
+            val steps = (fadeMs / 50).coerceAtLeast(1)
+            for (i in 1..steps) {
+                delay(50)
+                old.volume = startVolume * (1f - i.toFloat() / steps)
+            }
+            finishOutgoing()
+        }
+        outgoing = Outgoing(old, oldEnhancer, job)
+        queueIndex = q.index
+        enterSong(q.id, q.stream)
+        publishQueue()
+        startPlayer(q.id, q.stream, settings.value, fadeInMs = fadeMs)
+        extendRadioIfNeeded()
+    }
+
+    /** Ends a crossfade now: the old song's player stops and is released. */
+    private fun finishOutgoing() {
+        val o = outgoing ?: return
+        outgoing = null
+        o.job.cancel()
+        runCatching { o.enhancer?.release() }
+        o.player.release()
+    }
+
+    /**
+     * Shows [id] as the song now playing, for a song the player moved on to by itself (gapless
+     * or crossfade), so nothing needs resolving or resetting.
+     */
+    private fun enterSong(id: String, resolved: ResolvedStream) {
+        val song = known[id]
+        val art = song?.thumbnailUrl
+        restored = null
+        current = Current(id, settings.value.lowData, resolved.fromCache, 0)
+        tapAtMs = SystemClock.elapsedRealtime()
+        if (!(videoMode.value && song?.isVideo == true)) videoFullscreen.value = false
+        _ui.update {
+            it.copy(
+                status = if (player?.isPlaying == true || outgoing != null) Status.Playing else Status.Buffering,
+                error = null,
+                notice = null,
+                thumbnailUrl = art?.let { a -> Thumbs.square(a, 226) } ?: Thumbnails.url(id, small = true),
+                artworkUrl = artworkUrlFor(id, art),
+                currentId = id,
+                isPlaying = true,
+                isVideo = song?.isVideo == true,
+                title = song?.title ?: resolved.title,
+                artist = (song?.artist ?: resolved.artist).ifBlank { null },
+                queueName = queueName,
+                positionMs = 0,
+                durationMs = (song?.durationSec ?: 0) * 1000L,
+                codec = resolved.codec,
+                kbps = resolved.kbps,
+                streamLabel = "itag ${resolved.itag} · ${resolved.codec} · ~${resolved.kbps} kbps",
+                resolveSource = "ready ahead",
+                resolveWaitMs = 0,
+                extractionMs = null,
+                timeToAudioMs = 0,
+                videoLoading = false,
+            )
+        }
+        extractArtColors(art?.let { Thumbs.square(it, 226) } ?: Thumbnails.url(id, small = true))
+    }
+
+    /** A playable stream for [id]: its downloaded file, or one resolved from YouTube. */
+    private suspend fun streamFor(id: String): Result<ResolvedStream> {
+        wave.downloads.fileFor(id)?.let { local ->
+            return Result.success(
+                ResolvedStream(
+                    videoId = id,
+                    url = android.net.Uri.fromFile(local).toString(),
+                    itag = 0,
+                    codec = "file",
+                    kbps = 0,
+                    title = known[id]?.title.orEmpty(),
+                    artist = known[id]?.artist.orEmpty(),
+                    expiresAtMs = Long.MAX_VALUE,
+                    fromCache = true,
+                ),
+            )
+        }
+        val s = settings.value
+        return runCatching { wave.resolver.resolve(id, s.lowData, s.cacheUrls, preferFallback = id in preferFallback) }
+    }
+
+    private fun audioItemFor(id: String, resolved: ResolvedStream): MediaItem =
+        MediaItem.Builder()
+            .setUri(resolved.url)
+            .setMediaId(id)
+            // URLs change every resolve, so key the disk cache by video + format instead.
+            .setCustomCacheKey("$id:${resolved.itag}")
+            .build()
 
     /** Puts [songs] right after the current song. Starts playing if nothing is loaded. */
     fun playNext(songs: List<Song>) {
         if (songs.isEmpty()) return
-        if (queueIndex < 0) return playQueue(songs, 0, "Queue")
+        if (queueIndex < 0) return playQueue(songs, 0, "Queue", autoplay = false)
         val ids = songs.map { it.videoId }.toSet()
         val current = queueSongs[queueIndex]
         val before = queueSongs.take(queueIndex + 1).filterIndexed { i, s -> i == queueIndex || s.videoId !in ids }
@@ -486,10 +861,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         publishQueue()
     }
 
-    /** Adds [songs] at the end of the queue. Starts playing if nothing is loaded. */
+    /** Adds [songs] at the end of the queue. With nothing loaded, loads the first one paused. */
     fun addToQueue(songs: List<Song>) {
         if (songs.isEmpty()) return
-        if (queueIndex < 0) return playQueue(songs, 0, "Queue")
+        if (queueIndex < 0) return playQueue(songs, 0, "Queue", autoplay = false)
         queueSongs = queueSongs + songs
         publishQueue()
     }
@@ -592,6 +967,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun togglePause() {
         val p = player ?: run { resumeRestored(); return }
         if (p.wantsToPlay()) {
+            finishOutgoing()
             p.pause()
         } else {
             if (p.playbackState == Player.STATE_ENDED) p.seekTo(0)
@@ -619,13 +995,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         radioJob?.cancel()
         radioContinuation = null
         restored = null
+        sleepJob?.cancel()
+        sleepTimer.value = null
+        finishOutgoing()
         releasePlayer()
+        destroyPlayer()
         queueSongs = emptyList()
         queueIndex = -1
         queueName = null
         publishQueue()
         serviceStarted = false
-        _ui.update { UiState(input = it.input, artTintDark = it.artTintDark, artTintLight = it.artTintLight, artSeed = it.artSeed) }
+        _ui.update { UiState(input = it.input, artTintDark = it.artTintDark, artTintLight = it.artTintLight, artSeed = it.artSeed, artDominant = it.artDominant) }
     }
 
     fun seekTo(fraction: Float) {
@@ -672,30 +1052,40 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         startPlayback(queue[queueIndex])
     }
 
-    fun skipNext() {
+    fun skipNext() = advanceNext(autoplay = true)
+
+    /** The next song; [autoplay] false loads it paused (after an end-of-song sleep timer). */
+    private fun advanceNext(autoplay: Boolean) {
         if (queue.isEmpty()) return
         if (queueIndex + 1 >= queue.size) {
             // Looping the list: back to the first song.
             if (loopMode.value != LoopMode.All) return
             queueIndex = 0
             publishQueue()
-            startPlayback(queue[0])
+            startPlayback(queue[0], autoplay = autoplay)
             return
         }
         queueIndex++
         publishQueue()
-        startPlayback(queue[queueIndex])
+        startPlayback(queue[queueIndex], autoplay = autoplay)
     }
 
     fun updateSettings(transform: (SpeedSettings) -> SpeedSettings) {
         val before = settings.value
         wave.settings.update(transform)
-        if (!before.prewarm && settings.value.prewarm) wave.prewarm()
+        val after = settings.value
+        if (!before.prewarm && after.prewarm) wave.prewarm()
+        if (before.skipSilence != after.skipSilence) exo?.skipSilenceEnabled = after.skipSilence
+        if (before.normalizeVolume != after.normalizeVolume) _ui.value.currentId?.let(::applyLoudness)
+        if ((before.crossfadeSec > 0) != (after.crossfadeSec > 0)) prepareNext()
+        if (before.lyricsProviders != after.lyricsProviders || before.preferSyncedLyrics != after.preferSyncedLyrics) wave.lyrics.clearCache()
     }
 
     fun clearCaches() {
         playJob?.cancel()
+        finishOutgoing()
         releasePlayer()
+        destroyPlayer()
         pending = null
         wave.resolver.clear()
         viewModelScope.launch(Dispatchers.IO) { wave.clearAudioCache() }
@@ -705,16 +1095,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     /** Songs skipped in a row because they couldn't play offline. */
     private var offlineSkips = 0
 
-    private fun startPlayback(id: String, attempt: Int = 0, resumeAtMs: Long = 0) {
+    private fun startPlayback(id: String, attempt: Int = 0, resumeAtMs: Long = 0, autoplay: Boolean = true) {
         val s = settings.value
         val wasPrefetched = pending?.key == keyOf(id, s)
+        // Preloaded from search (or ahead in the queue): carry on from what's already fetched.
+        wave.preloader.handOff(id)
 
         tapAtMs = SystemClock.elapsedRealtime()
         restored = null
         extendRadioIfNeeded()
         val art = known[id]?.thumbnailUrl
         playJob?.cancel()
+        finishOutgoing()
         releasePlayer()
+        userVolume = 1f
         _ui.update {
             UiState(
                 input = it.input,
@@ -724,7 +1118,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 artworkUrl = artworkUrlFor(id, art),
                 currentId = id,
                 // The new song starts playing by itself: show it as playing from the start.
-                isPlaying = true,
+                isPlaying = autoplay,
                 isVideo = known[id]?.isVideo == true,
                 title = known[id]?.title,
                 artist = known[id]?.artist?.ifBlank { null },
@@ -737,6 +1131,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 artTintDark = it.artTintDark,
                 artTintLight = it.artTintLight,
                 artSeed = it.artSeed,
+                artDominant = it.artDominant,
             )
         }
         extractArtColors(art?.let { Thumbs.square(it, 226) } ?: Thumbnails.url(id, small = true))
@@ -749,26 +1144,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val video = if (wantsVideo) async { runCatching { wave.resolver.resolveVideo(id) } } else null
             if (video != null) _ui.update { it.copy(videoLoading = true) }
             // A downloaded song plays from its file: no extraction, no network.
-            val local = wave.downloads.fileFor(id)
-            val result = if (local != null) {
-                Result.success(
-                    ResolvedStream(
-                        videoId = id,
-                        url = android.net.Uri.fromFile(local).toString(),
-                        itag = 0,
-                        codec = "file",
-                        kbps = 0,
-                        title = known[id]?.title.orEmpty(),
-                        artist = known[id]?.artist.orEmpty(),
-                        expiresAtMs = Long.MAX_VALUE,
-                        fromCache = true,
-                    ),
-                )
-            } else {
-                resolveAsync(id, s).await()
-            }
+            var result = if (wave.downloads.fileFor(id) != null) streamFor(id) else resolveAsync(id, s).await()
             pending = null
+            // YouTube has pulled this upload (e.g. a "Topic" track taken down): play another
+            // upload of the same song instead, still shown as this one.
+            if (result.isFailure && isUnavailable(result.exceptionOrNull())) {
+                alternativeStream(id, s)?.let { result = Result.success(it) }
+            }
             val resolved = result.getOrElse { e ->
+                android.util.Log.w("WavePlayback", "$id: no stream (online=${dev.wave.music.data.isOnline(getApplication())})", e)
                 // Offline, a song that isn't saved is skipped, so a playlist plays what it can.
                 // Capped at one pass through the queue, in case nothing in it is saved.
                 if (!dev.wave.music.data.isOnline(getApplication()) && offlineSkips < queue.size && queueIndex + 1 < queue.size) {
@@ -803,7 +1187,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
             // Wait briefly for the video so playback doesn't restart when it arrives a moment later.
             val early = video?.let { kotlinx.coroutines.withTimeoutOrNull(3_000) { it.await() } }
-            startPlayer(id, resolved, s, resumeAtMs, early?.getOrNull())
+            startPlayer(id, resolved, s, resumeAtMs, early?.getOrNull(), playWhenReady = autoplay)
             if (video != null && early == null) {
                 video.await().getOrNull()?.let { attachVideo(id, it) } ?: videoFailed()
             } else if (early != null && early.isFailure) {
@@ -848,10 +1232,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val src = sources ?: return
         val audio = audioItem ?: return
         if (_ui.value.currentId != id) return
+        queuedNext = null
         p.setMediaSource(mergedSource(src, audio, id, stream), p.currentPosition.coerceAtLeast(0))
         p.prepare()
         videoAttachedFor = id
         setVideoEnabled(videoMode.value)
+        prepareNext()
     }
 
     private fun mergedSource(
@@ -902,11 +1288,47 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     val dark = palette.darkVibrantSwatch ?: palette.darkMutedSwatch ?: palette.dominantSwatch
                     val light = palette.lightVibrantSwatch ?: palette.lightMutedSwatch ?: palette.dominantSwatch
                     val seed = palette.vibrantSwatch ?: palette.lightVibrantSwatch ?: palette.dominantSwatch
-                    Triple(dark?.rgb, light?.rgb, seed?.rgb)
+                    listOf(dark?.rgb, light?.rgb, seed?.rgb, palette.dominantSwatch?.rgb)
                 }.getOrNull()
             } ?: return@launch
-            _ui.update { it.copy(artTintDark = colors.first, artTintLight = colors.second, artSeed = colors.third) }
+            _ui.update { it.copy(artTintDark = colors[0], artTintLight = colors[1], artSeed = colors[2], artDominant = colors[3]) }
         }
+    }
+
+    private fun isUnavailable(e: Throwable?): Boolean {
+        val m = e?.toString()?.lowercase() ?: return false
+        return "not available" in m || "unavailable" in m || "unplayable" in m
+    }
+
+    /** Another upload of [id]'s song (same title and artist), resolved; null when none plays. */
+    private suspend fun alternativeStream(id: String, s: SpeedSettings): ResolvedStream? {
+        val song = known[id] ?: return null
+        if (!dev.wave.music.data.isOnline(getApplication())) return null
+        fun norm(t: String) = t.lowercase()
+            .replace(Regex("""\(.*?\)|\[.*?]|feat\..*"""), "")
+            .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+            .trim()
+        val title = norm(song.title)
+        if (title.isEmpty()) return null
+        val artists = song.artist.lowercase()
+        val page = runCatching { wave.ytm.search("${song.title} ${song.artist}") }.getOrNull() ?: return null
+        val candidates = buildList {
+            (page.top?.item as? dev.wave.music.data.innertube.SongItem)?.let { add(it.song) }
+            page.top?.songs?.forEach { add(it.song) }
+            page.items.filterIsInstance<dev.wave.music.data.innertube.SongItem>().forEach { add(it.song) }
+        }.distinctBy { it.videoId }.filter { c ->
+            val t = norm(c.title)
+            val sameTitle = t.isNotEmpty() && (t.contains(title) || title.contains(t))
+            val sameArtist = artists.isBlank() || c.artist.lowercase().split(",", "&", " and ")
+                .map { it.trim() }.any { it.isNotEmpty() && artists.contains(it) }
+            c.videoId != id && sameTitle && sameArtist
+        }
+        for (c in candidates.take(3)) {
+            val r = runCatching { wave.resolver.resolve(c.videoId, s.lowData, s.cacheUrls) }.getOrNull() ?: continue
+            android.util.Log.i("WavePlayback", "$id is unavailable; playing ${c.videoId} (${c.title}) instead")
+            return r
+        }
+        return null
     }
 
     private fun resolveAsync(id: String, s: SpeedSettings): Deferred<Result<ResolvedStream>> {
@@ -919,37 +1341,71 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         return result
     }
 
+    /** The reusable player, built (or rebuilt, when a setting it's built with changed) as needed. */
+    private fun obtainPlayer(s: SpeedSettings): ExoPlayer {
+        val key = "${s.fastStart}|${s.chunkedRanges}|${s.diskCache}"
+        exo?.let { if (exoKey == key) return it }
+        destroyPlayer()
+        val newStats = PlaybackStats()
+        val built = PlayerFactory.create(getApplication(), wave, s, newStats)
+        val p = built.player
+        p.addListener(listener)
+        exo = p
+        exoKey = key
+        sources = built.sources
+        stats = newStats
+        enhancer = runCatching { android.media.audiofx.LoudnessEnhancer(p.audioSessionId).apply { enabled = false } }.getOrNull()
+        return p
+    }
+
+    /** Releases the reusable player itself (stop, clearing caches, or a rebuild). */
+    private fun destroyPlayer() {
+        runCatching { enhancer?.release() }
+        enhancer = null
+        exo?.let {
+            it.removeListener(listener)
+            it.release()
+        }
+        exo = null
+        exoKey = null
+        sources = null
+    }
+
     private fun startPlayer(
         id: String,
         resolved: ResolvedStream,
         s: SpeedSettings,
         resumeAtMs: Long = 0,
         video: dev.wave.music.data.VideoStream? = null,
+        playWhenReady: Boolean = true,
+        fadeInMs: Long = 0,
     ) {
-        stats = PlaybackStats()
-        val built = PlayerFactory.create(getApplication(), wave, s, stats)
-        val p = built.player
-        p.addListener(listener)
-        val audio = MediaItem.Builder()
-            .setUri(resolved.url)
-            .setMediaId(id)
-            // URLs change every resolve, so key the disk cache by video + format instead.
-            .setCustomCacheKey("$id:${resolved.itag}")
-            .build()
-        sources = built.sources
+        val p = obtainPlayer(s)
+        stats.networkBytes.set(0)
+        stats.cacheBytes.set(0)
+        val audio = audioItemFor(id, resolved)
         audioItem = audio
         if (video != null) {
-            p.setMediaSource(mergedSource(built.sources, audio, id, video))
+            p.setMediaSource(mergedSource(sources!!, audio, id, video))
             videoAttachedFor = id
         } else {
             p.setMediaItem(audio)
         }
         p.repeatMode = if (loopMode.value == LoopMode.One) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-        p.playWhenReady = true
+        p.skipSilenceEnabled = s.skipSilence
+        p.playWhenReady = playWhenReady
         if (resumeAtMs > 0) p.seekTo(resumeAtMs)
         p.prepare()
-        preloadAhead()
         player = p
+        if (fadeInMs > 0) {
+            fadeFactor = 0f
+            fadeTo(1f, fadeInMs)
+        } else if (fadeJob?.isActive != true) {
+            fadeFactor = 1f
+        }
+        applyLoudness(id)
+        preloadAhead()
+        prepareNext()
         // A start that never gets going (stuck loading at the very beginning, with no error) is
         // treated like a failed one, so it retries instead of spinning forever.
         stallJob?.cancel()
@@ -964,6 +1420,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _ui.update { it.copy(hasPlayer = true) }
         if (video != null) setVideoEnabled(videoMode.value)
 
+        ticker?.cancel()
         ticker = viewModelScope.launch {
             while (isActive) {
                 val pl = player ?: break
@@ -975,6 +1432,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         cacheBytes = stats.cacheBytes.get(),
                     )
                 }
+                maybeCrossfade(pl)
                 delay(250)
             }
         }
@@ -982,11 +1440,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
-            if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) &&
-                player.playbackState == Player.STATE_ENDED &&
-                (queueIndex + 1 < queue.size || loopMode.value == LoopMode.All)
-            ) {
-                // Release and rebuild the player outside its own callback.
+            val ended = events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED
+            val more = queueIndex + 1 < queue.size || loopMode.value == LoopMode.All
+            if (ended && sleepTimer.value?.endOfSong == true) {
+                // The end-of-song sleep timer: stop here, with the next song loaded and paused.
+                sleepTimer.value = null
+                if (more) {
+                    viewModelScope.launch { advanceNext(autoplay = false) }
+                    return
+                }
+            } else if (ended && more) {
+                // The next song wasn't ready in time to follow on by itself: start it now,
+                // outside the player's own callback.
                 viewModelScope.launch { skipNext() }
                 return
             }
@@ -1008,6 +1473,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
+            val q = queuedNext ?: return
+            if (!q.inPlayer || mediaItem?.mediaId != q.id) return
+            viewModelScope.launch { advanceGapless(q) }
+        }
+
         override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
             if (videoSize.width > 0 && videoSize.height > 0) {
                 val aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
@@ -1017,6 +1489,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         override fun onPlayerError(error: PlaybackException) {
             val cur = current
+            // The song queued for gapless playback failed to load, right at the end of this one:
+            // start it the usual way (resolving it again) rather than retrying this song.
+            val p = this@PlayerViewModel.player
+            val q = queuedNext
+            if (q != null && q.inPlayer && p != null && p.duration > 0 && p.currentPosition >= p.duration - 3_000) {
+                android.util.Log.w("WavePlayback", "Queued ${q.id} failed: ${error.errorCodeName}", error)
+                queuedNext = null
+                wave.resolver.invalidate(q.id, settings.value.lowData)
+                preferFallback += q.id
+                viewModelScope.launch { skipNext() }
+                return
+            }
             val httpFailure = generateSequence(error as Throwable) { it.cause }
                 .any { it is HttpDataSource.HttpDataSourceException }
 
@@ -1039,6 +1523,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private var stallJob: Job? = null
 
+    /**
+     * Unloads the song: stops the player (kept for the next song) and everything tied to the song.
+     * [destroyPlayer] releases the player itself.
+     */
     private fun releasePlayer() {
         stallJob?.cancel()
         stallJob = null
@@ -1046,13 +1534,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         ticker = null
         videoJob?.cancel()
         videoJob = null
+        nextJob?.cancel()
+        nextJob = null
+        nextTarget = null
+        queuedNext = null
+        loudnessJob?.cancel()
         videoPlayer.value = null
         videoAttachedFor = null
-        sources = null
         audioItem = null
         player?.let {
-            it.removeListener(listener)
-            it.release()
+            it.stop()
+            it.clearMediaItems()
         }
         player = null
         _ui.update { it.copy(hasPlayer = false, isPlaying = false) }
@@ -1060,10 +1552,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun keyOf(id: String, s: SpeedSettings) = "$id|${s.lowData}|${s.cacheUrls}"
 
+    private companion object {
+        const val SLEEP_FADE_MS = 6_000L
+    }
+
     override fun onCleared() {
         savePosition()
         saveJob?.let { if (it.isActive) saveQueueNow() }
+        finishOutgoing()
         releasePlayer()
+        destroyPlayer()
         wave.mediaSession = null
         session.release()
         sessionPlayer.release()

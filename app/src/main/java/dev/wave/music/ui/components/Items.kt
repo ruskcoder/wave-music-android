@@ -40,6 +40,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -58,6 +59,8 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -93,6 +96,40 @@ val LocalDownloads = staticCompositionLocalOf<Map<String, dev.wave.music.data.Do
 
 /** A song's art: square album art when known, otherwise the video frame. */
 fun Song.artUrl(): String = thumbnailUrl ?: Thumbnails.url(videoId, small = true)
+
+/** Pixel size song-row art is fetched at: enough for the 52dp slot, far lighter than 544px. */
+private const val ROW_ART_PX = 160
+
+/** A song's art at the small size its list row needs. */
+fun Song.rowArtUrl(): String = thumbnailUrl?.let { dev.wave.music.data.innertube.Thumbs.square(it, ROW_ART_PX) } ?: Thumbnails.url(videoId, small = true)
+
+/**
+ * Fetches the row art of [songs] in list order, a few at a time, so it's on the phone before
+ * the rows scroll into view. The first screenfuls go into memory too; the rest only to disk,
+ * where they decode in a few ms. Already-cached art costs only a lookup.
+ */
+suspend fun prefetchRowArt(context: android.content.Context, songs: List<Song>) {
+    val loader = coil.Coil.imageLoader(context)
+    val urls = songs.asSequence().map { it.rowArtUrl() }.distinct().toList()
+    kotlinx.coroutines.coroutineScope {
+        val gate = kotlinx.coroutines.sync.Semaphore(6)
+        urls.forEachIndexed { i, url ->
+            gate.acquire()
+            launch(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    val request = coil.request.ImageRequest.Builder(context)
+                        .data(url)
+                        .size(ROW_ART_PX)
+                        .memoryCachePolicy(if (i < 40) coil.request.CachePolicy.ENABLED else coil.request.CachePolicy.DISABLED)
+                        .build()
+                    loader.execute(request)
+                } finally {
+                    gate.release()
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun Artwork(url: String?, modifier: Modifier = Modifier, shape: Shape = RoundedCornerShape(10.dp)) {
@@ -143,6 +180,9 @@ fun SongRow(
     }
 }
 
+/** The playing song's dominant artwork colour (null with nothing playing), for swipe actions. */
+val LocalPlayingArtColor = androidx.compose.runtime.compositionLocalOf<Color?> { null }
+
 /** Behind a swiped row: the action's icon and label on the side the row uncovers. */
 private val SwipeLeft = Icons.ListStart to "Play next"
 private val SwipeRight = Icons.ListEnd to "Add to queue"
@@ -171,9 +211,19 @@ private fun SwipeActions(
     val threshold = if (width > 0) minOf(width * 0.28f, maxThreshold) else maxThreshold
     val x = offset.value
     val armed = kotlin.math.abs(x) >= threshold
-    // The page's own colour (from its art), else the app accent.
-    val actionColor = LocalPageTint.current ?: colors.accent
-    val onAction = if (actionColor.luminance() > 0.5f) Color.Black else Color.White
+    // The background's own colour right where this row sits (picked when the swipe starts), else
+    // the page's art colour, else the app accent; the label and icon go black or white on it.
+    val backdrop = LocalBackdropColors.current
+    val fallback = LocalPageTint.current ?: LocalPlayingArtColor.current ?: colors.accent
+    var coords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+    var picked by remember { mutableStateOf<Color?>(null) }
+    fun pick() {
+        val c = coords?.takeIf { it.isAttached } ?: return
+        val centre = c.localToRoot(androidx.compose.ui.geometry.Offset(0f, c.size.height / 2f)).y
+        picked = backdrop?.colorAt(centre)?.let { swipeTone(it, colors.isDark) }
+    }
+    val actionColor = picked ?: fallback
+    val onAction = if (actionColor.luminance() > 0.45f) Color.Black else Color.White
     // Fades in with the swipe, then fills in once it would trigger.
     val fill by androidx.compose.animation.core.animateFloatAsState(if (armed) 1f else 0f, label = "swipeFill")
     val reveal = (kotlin.math.abs(x) / threshold).coerceIn(0f, 1f)
@@ -183,10 +233,14 @@ private fun SwipeActions(
             .fillMaxWidth()
             .background(highlight, RoundedCornerShape(RowRadius))
             .onSizeChanged { width = it.width }
+            .onGloballyPositioned { coords = it }
             .pointerInput(threshold) {
                 var wasArmed = false
                 detectHorizontalDragGestures(
-                    onDragStart = { wasArmed = false },
+                    onDragStart = {
+                        wasArmed = false
+                        pick()
+                    },
                     onDragEnd = {
                         val v = offset.value
                         if (kotlin.math.abs(v) >= threshold) { if (v < 0) left() else right() }
@@ -268,11 +322,20 @@ private fun SongRowContent(
     val download = LocalDownloads.current[song.videoId]
     val downloaded = download is dev.wave.music.data.DownloadState.Done
     val downloading = download != null && !downloaded
+    // The now-playing look (tint, art overlay, accent title) fades in and out with the song.
+    val current by androidx.compose.animation.core.animateFloatAsState(
+        if (isCurrent) 1f else 0f,
+        androidx.compose.animation.core.tween(320),
+        label = "currentRow",
+    )
     Row(
         modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(RowRadius))
-            .background(if (isCurrent && highlight) colors.accent.copy(alpha = 0.12f) else Color.Transparent)
+            .then(
+                if (highlight) Modifier.drawBehind { if (current > 0f) drawRect(colors.accent.copy(alpha = 0.12f * current)) }
+                else Modifier,
+            )
             .combinedClickable(onClick = onClick, onLongClick = onMore)
             // 13dp outside + 7dp inside: art starts at 20dp, in line with headers and buttons,
             // with the highlight the same 7dp from the art on the left as above and below.
@@ -280,8 +343,9 @@ private fun SongRowContent(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (index != null) {
+            androidx.compose.animation.Crossfade(targetState = isCurrent, animationSpec = androidx.compose.animation.core.tween(320), label = "currentIndex") { cur ->
             Box(Modifier.size(width = 36.dp, height = 48.dp), contentAlignment = Alignment.Center) {
-                if (isCurrent) {
+                if (cur) {
                     if (now.loading) {
                         CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     } else if (now.isPlaying) {
@@ -293,13 +357,15 @@ private fun SongRowContent(
                     Text("$index", fontSize = 15.sp, color = colors.contentDim, textAlign = TextAlign.Center)
                 }
             }
+            }
         } else {
             Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
-                Artwork(song.artUrl(), Modifier.fillMaxSize(), RoundedCornerShape(10.dp))
-                if (isCurrent) {
+                Artwork(song.rowArtUrl(), Modifier.fillMaxSize(), RoundedCornerShape(10.dp))
+                if (current > 0f) {
                     Box(
                         Modifier
                             .fillMaxSize()
+                            .graphicsLayer { alpha = current }
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color.Black.copy(alpha = 0.5f)),
                         contentAlignment = Alignment.Center,
@@ -323,7 +389,7 @@ private fun SongRowContent(
                 fontSize = 16.sp,
                 lineHeight = RowTitleLine.value.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = if (isCurrent) colors.accent else colors.content,
+                color = androidx.compose.ui.graphics.lerp(colors.content, colors.accent, current),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

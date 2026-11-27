@@ -1,0 +1,107 @@
+package dev.wave.music.ui.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.wave.music.data.BackgroundStyle
+import dev.wave.music.data.SpeedSettings
+import dev.wave.music.ui.components.PanelShape
+import dev.wave.music.ui.components.panelTint
+import dev.wave.music.ui.theme.LocalWaveColors
+
+/** The app background style as a row of three pills, styled like the accent picker. */
+@Composable
+fun BackgroundPicker(settings: SpeedSettings, onChange: ((SpeedSettings) -> SpeedSettings) -> Unit) {
+    val colors = LocalWaveColors.current
+    val detail = when (settings.backgroundStyle) {
+        BackgroundStyle.Artwork -> "The cover of the song playing, blurred."
+        BackgroundStyle.Colors -> "Colors from the cover, drifting slowly."
+        BackgroundStyle.Solid -> "A plain background."
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(PanelShape)
+            .background(panelTint())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Text("Background", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = colors.content)
+        Text(
+            if (settings.backgroundStyle == BackgroundStyle.Solid) detail else "$detail Smoke when nothing's playing.",
+            fontSize = 13.sp,
+            color = colors.contentDim,
+        )
+        Spacer(Modifier.height(14.dp))
+        FillRow(spacing = 8.dp) {
+            BackgroundStyle.entries.forEach { style ->
+                val selected = style == settings.backgroundStyle
+                Box(
+                    Modifier
+                        .height(44.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) colors.accent else colors.accentContainer)
+                        .clickable { onChange { it.copy(backgroundStyle = style) } }
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        style.label,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (selected) colors.onAccent else colors.content,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Lays its children out in one row filling the width: each gets its natural width, and whatever
+ * space is left is shared equally, so longer labels get wider buttons and nothing overflows.
+ */
+@Composable
+private fun FillRow(spacing: Dp, content: @Composable () -> Unit) {
+    Layout(content = content, modifier = Modifier.fillMaxWidth()) { measurables, constraints ->
+        val gap = spacing.roundToPx()
+        val total = constraints.maxWidth - gap * (measurables.size - 1).coerceAtLeast(0)
+        val natural = measurables.map { it.maxIntrinsicWidth(constraints.maxHeight) }
+        val sum = natural.sum().coerceAtLeast(1)
+        val widths = if (sum <= total) {
+            val extra = (total - sum) / measurables.size
+            natural.map { it + extra }
+        } else {
+            // Too long to fit: shrink each in proportion.
+            natural.map { it * total / sum }
+        }
+        val placeables = measurables.mapIndexed { i, m -> m.measure(Constraints.fixedWidth(widths[i].coerceAtLeast(0))) }
+        val height = placeables.maxOfOrNull { it.height } ?: 0
+        layout(constraints.maxWidth, height) {
+            var x = 0
+            placeables.forEach {
+                it.placeRelative(x, (height - it.height) / 2)
+                x += it.width + gap
+            }
+        }
+    }
+}

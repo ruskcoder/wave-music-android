@@ -9,7 +9,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -18,8 +17,8 @@ import dev.wave.music.ui.theme.WaveTheme
 
 class MainActivity : ComponentActivity() {
 
-    /** Activity-scoped so the mini player, full player and Settings share one player. */
-    private val playerViewModel: PlayerViewModel by viewModels()
+    /** One player for the app (see [dev.wave.music.WaveApp.player]), shared by every screen. */
+    private val playerViewModel: PlayerViewModel get() = (application as dev.wave.music.WaveApp).player
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

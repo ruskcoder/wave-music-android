@@ -36,9 +36,14 @@ class YouTubeMusic(
      * A failed request also falls back to the saved copy, so a flaky connection still shows pages.
      */
     private suspend fun cachedPost(endpoint: String, body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
-        val store = cache ?: return@withContext post(endpoint, body)
+        val savedOnly = coroutineContext[SavedOnly.Key] != null
+        val store = cache ?: if (savedOnly) throw NotSaved() else return@withContext post(endpoint, body)
         // Keyed by account too, so one account's library never shows for another.
         val key = store.key(endpoint, body.toString(), cookie()?.let(::sapisid))
+        if (savedOnly) {
+            store.get(key)?.let { return@withContext JSONObject(it) }
+            throw NotSaved()
+        }
         if (!online()) {
             store.get(key)?.let { return@withContext JSONObject(it) }
             error("You're offline and this page isn't saved on your phone yet")
@@ -51,7 +56,25 @@ class YouTubeMusic(
         }
     }
 
+    /** Marks a coroutine whose page requests read only the saved copies (see [saved]). */
+    private object SavedOnly : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+        object Key : kotlin.coroutines.CoroutineContext.Key<SavedOnly>
+    }
+
+    private class NotSaved : Exception("Not saved")
+
+    /**
+     * Runs [block] (page calls like [playlist], [home], [libraryPlaylists]) against the pages
+     * saved on the phone only, with no network: null when any page it needs isn't saved. Lets a
+     * screen show the saved copy at once while the fresh one loads.
+     */
+    suspend fun <T> saved(block: suspend YouTubeMusic.() -> T): T? =
+        if (cache == null) null
+        else withContext(SavedOnly) { runCatching { block() }.getOrNull() }
+
     private suspend fun post(endpoint: String, body: JSONObject = JSONObject()): JSONObject = withContext(Dispatchers.IO) {
+        // Requests that only reach the server (search, radio, player) have no saved copy.
+        if (coroutineContext[SavedOnly.Key] != null) throw NotSaved()
         // A copy, so the caller's body (also the cache key) isn't changed by the context added here.
         @Suppress("NAME_SHADOWING")
         val body = JSONObject(body.toString())
@@ -189,7 +212,72 @@ class YouTubeMusic(
     suspend fun radioMore(continuation: String): Pair<List<Song>, String?> =
         Parser.radio(post("next", JSONObject().put("continuation", continuation).put("isAudioOnly", true)))
 
+    // ---- Explore: moods, genres, charts --------------------------------------------------------
+
+    /** YouTube Music's "Moods & genres" page: groups of coloured buttons, each a category page. */
+    suspend fun moodsAndGenres(): List<MoodGroup> = Parser.moods(browse("FEmusic_moods_and_genres"))
+
+    /** A page of shelves: a mood or genre category, or any other browse page made of sections. */
+    suspend fun sections(ref: BrowseRef): HomePage = Parser.homePage(browse(ref.browseId, ref.params))
+
+    /** The charts for [country] (an ISO code, or "ZZ" for global); null is the phone's region. */
+    suspend fun charts(country: String? = null): ChartsPage {
+        val body = JSONObject().put("browseId", "FEmusic_charts")
+        if (country != null) body.put("formData", JSONObject().put("selectedValues", JSONArray().put(country)))
+        return Parser.charts(cachedPost("browse", body))
+    }
+
+    // ---- Lyrics and loudness -------------------------------------------------------------------
+
+    /** YouTube Music's own lyrics for a song (plain text), or null when it has none. */
+    suspend fun lyrics(videoId: String): String? {
+        val next = post("next", JSONObject().put("videoId", videoId).put("isAudioOnly", true))
+        val browseId = findAll(next, "tabRenderer")
+            .mapNotNull { it.o("endpoint", "browseEndpoint").str("browseId") }
+            .firstOrNull { it.startsWith("MPLYt") }
+            ?: return null
+        val page = post("browse", JSONObject().put("browseId", browseId))
+        return findFirst(page, "musicDescriptionShelfRenderer").o("description").text()?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * How much louder (positive) or quieter (negative) than YouTube's reference level the song is,
+     * in dB; null when the player response doesn't say.
+     */
+    suspend fun loudnessDb(videoId: String): Double? {
+        val player = post("player", JSONObject().put("videoId", videoId))
+        val audio = player.o("playerConfig", "audioConfig") ?: return null
+        return when {
+            audio.has("loudnessDb") -> audio.optDouble("loudnessDb")
+            audio.has("perceptualLoudnessDb") -> audio.optDouble("perceptualLoudnessDb") + 14.0
+            else -> null
+        }?.takeIf { !it.isNaN() }
+    }
+
     // ---- Account -------------------------------------------------------------------------------
+
+    /** Likes a song in the signed-in account (it joins "Liked songs"), or removes the like. */
+    suspend fun setLiked(videoId: String, liked: Boolean) {
+        val body = JSONObject().put("target", JSONObject().put("videoId", videoId))
+        post(if (liked) "like/like" else "like/removelike", body)
+    }
+
+    /** The account's liked songs, newest first, following up to [maxPages] pages. */
+    suspend fun likedSongs(maxPages: Int = 10): List<Song> {
+        val first = Parser.playlistPage("LM", post("browse", JSONObject().put("browseId", "VLLM")))
+        val songs = first.songs.toMutableList()
+        var next = first.continuation
+        var guard = 0
+        while (next != null && guard++ < maxPages) {
+            val more = Parser.listContinuation(post("browse", JSONObject().put("continuation", next)))
+            songs += more.items.filterIsInstance<SongItem>().map { it.song }
+            next = more.continuation.takeIf { more.items.isNotEmpty() }
+        }
+        return songs.distinctBy { it.videoId }
+    }
+
+    /** The account's listening history, in YouTube Music's day groups ("Today", "Yesterday", …). */
+    suspend fun history(): List<Section> = Parser.homePage(post("browse", JSONObject().put("browseId", "FEmusic_history"))).sections
 
     suspend fun account(): AccountInfo? = Parser.account(post("account/account_menu"))
 

@@ -125,7 +125,21 @@ class MenuState {
     fun dismissDialog() {
         dialog = null
     }
+
+    /** A small glass menu under a button; [anchor] is the button's bounds in the window. */
+    var popup: PopupSpec? by mutableStateOf(null)
+        private set
+
+    fun showPopup(anchor: androidx.compose.ui.geometry.Rect, content: @Composable ColumnScope.() -> Unit) {
+        popup = PopupSpec(anchor, content)
+    }
+
+    fun dismissPopup() {
+        popup = null
+    }
 }
+
+class PopupSpec(val anchor: androidx.compose.ui.geometry.Rect, val content: @Composable ColumnScope.() -> Unit)
 
 // ---- Hosts -------------------------------------------------------------------------------------
 
@@ -154,8 +168,8 @@ fun MenuHost(state: MenuState, hazeState: HazeState) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         AnimatedVisibility(
             visible = open,
-            enter = slideInVertically(tween(280)) { it } + fadeIn(tween(200)),
-            exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(200)),
+            enter = slideInVertically(dev.wave.music.ui.components.WaveMotion.sheet()) { it } + fadeIn(tween(200)),
+            exit = slideOutVertically(dev.wave.music.ui.components.WaveMotion.sheet(380)) { it } + fadeOut(tween(260, delayMillis = 120)),
         ) {
             // Swipe down anywhere on the sheet to close it, including overscrolling its content.
             val drag = rememberSheetDragState(onDismiss = state::dismiss)
@@ -290,21 +304,26 @@ fun MenuTiles(vararg tiles: Triple<Int, String, () -> Unit>) {
     }
 }
 
-/** The song sheet's tiles: radio, download (with its progress) and add to playlist. */
+/** The red of a liked song's filled heart. */
+val LikeRed = Color(0xFFFF4D67)
+
+/** The song sheet's tiles: like, download (with its progress) and add to playlist. */
 @Composable
 private fun AppController.SongMenuTiles(song: Song) {
     val colors = LocalWaveColors.current
     val downloads = player.getApplication<dev.wave.music.WaveApp>().downloads
     val states by downloads.states.collectAsState()
     val state = states[song.videoId]
+    val likes by wave.likes.state.collectAsState()
+    val liked = song.videoId in likes.ids
     Row(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Tile(label = "Start\nradio", onClick = { menus.dismiss(); player.startRadio(song) }) {
-            WaveIcon(Icons.Radio, size = 22.dp, tint = colors.content)
+        Tile(label = if (liked) "Liked" else "Like", onClick = { toggleLike(song) }) {
+            WaveIcon(if (liked) Icons.HeartFilled else Icons.Heart, size = 22.dp, tint = if (liked) LikeRed else colors.content)
         }
         val label = when (state) {
             null -> "Download"
@@ -375,7 +394,12 @@ private fun AppController.CollectionMenuTiles(
     val downloads = player.getApplication<dev.wave.music.WaveApp>().downloads
     val states by downloads.states.collectAsState()
     var songs by remember { mutableStateOf(preloaded) }
-    LaunchedEffect(Unit) { if (songs == null) songs = runCatching { loadSongs() }.getOrNull() }
+    // The sheet opens at once; while the songs load the download tile shows a spinner.
+    var loading by remember { mutableStateOf(preloaded == null) }
+    LaunchedEffect(Unit) {
+        if (songs == null) songs = runCatching { loadSongs() }.getOrNull()
+        loading = false
+    }
     val ids = songs?.map { it.videoId }?.distinct().orEmpty()
     val done = ids.count { states[it] is dev.wave.music.data.DownloadState.Done }
     val active = ids.any { id -> states[id].let { it != null && it !is dev.wave.music.data.DownloadState.Done } }
@@ -424,6 +448,12 @@ private fun AppController.CollectionMenuTiles(
             },
         ) {
             when {
+                loading -> androidx.compose.material3.CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    color = colors.content,
+                    trackColor = Color.Transparent,
+                    strokeWidth = 2.dp,
+                )
                 all -> WaveIcon(Icons.CircleCheck, size = 22.dp, tint = colors.content)
                 active -> androidx.compose.material3.CircularProgressIndicator(
                     progress = { if (ids.isEmpty()) 0f else done.toFloat() / ids.size },
@@ -444,7 +474,7 @@ private fun AppController.CollectionMenuTiles(
 private fun mb(bytes: Long): String = String.format(java.util.Locale.US, "%.1f MB", bytes / 1_048_576.0)
 
 @Composable
-private fun androidx.compose.foundation.layout.RowScope.Tile(
+internal fun androidx.compose.foundation.layout.RowScope.Tile(
     label: String,
     detail: String? = null,
     onClick: () -> Unit,
@@ -615,7 +645,7 @@ fun MenuLabel(text: String) {
 // ---- Dialogs -----------------------------------------------------------------------------------
 
 @Composable
-private fun DialogButtons(confirm: String, enabled: Boolean, onCancel: () -> Unit, onConfirm: () -> Unit, destructive: Boolean = false) {
+internal fun DialogButtons(confirm: String, enabled: Boolean, onCancel: () -> Unit, onConfirm: () -> Unit, destructive: Boolean = false) {
     val colors = LocalWaveColors.current
     Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.End) {
         Text(
@@ -721,11 +751,18 @@ private fun share(context: Context, title: String, url: String) {
 /** An extra menu row a page adds for its own context, e.g. "Remove from playlist". */
 data class ExtraAction(val icon: Int, val label: String, val destructive: Boolean = false, val onClick: () -> Unit)
 
-fun AppController.showSongMenu(song: Song, extras: List<ExtraAction> = emptyList()) {
+/**
+ * A song's sheet. [inPlayer] is the full player's menu, which also holds the sleep timer (it acts
+ * on playback, not on the song). [lyricsTools] is the lyrics page's menu.
+ */
+fun AppController.showSongMenu(song: Song, extras: List<ExtraAction> = emptyList(), inPlayer: Boolean = false, lyricsTools: Boolean = false) {
     menus.show {
         val context = LocalContext.current
         MenuHeader(song.artUrl(), song.title, listOf(song.artist, song.album?.name).filterNotNull().filter { it.isNotBlank() }.joinToString(" • "))
-        SongMenuTiles(song)
+        // From the lyrics page the tiles are lyrics tools; elsewhere like, download, add to playlist.
+        if (lyricsTools) LyricsMenuTiles(song) else SongMenuTiles(song)
+        MenuRow(Icons.Radio, "Start radio") { menus.dismiss(); player.startRadio(song) }
+        if (inPlayer) SleepTimerRow()
         MenuRow(Icons.ListStart, "Play next") { menus.dismiss(); playNext(listOf(song)) }
         MenuRow(Icons.ListEnd, "Add to queue") { menus.dismiss(); addToQueue(listOf(song)) }
         song.album?.let { album -> MenuRow(Icons.Album, "Go to album") { menus.dismiss(); openAlbum(album.id) } }
@@ -742,6 +779,73 @@ fun AppController.showSongMenu(song: Song, extras: List<ExtraAction> = emptyList
         }
         MenuRow(Icons.Share, "Share") { menus.dismiss(); share(context, song.title, "https://music.youtube.com/watch?v=${song.videoId}") }
         extras.forEach { e -> MenuRow(e.icon, e.label, destructive = e.destructive) { menus.dismiss(); e.onClick() } }
+    }
+}
+
+/** The full player's sleep timer row: shows the time left while one is set. */
+@Composable
+private fun AppController.SleepTimerRow() {
+    val timer by player.sleepTimer.collectAsState()
+    var now by remember { mutableStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(timer) {
+        while (timer?.endsAtElapsed != null) {
+            now = android.os.SystemClock.elapsedRealtime()
+            kotlinx.coroutines.delay(1_000)
+        }
+    }
+    val t = timer
+    val label = when {
+        t == null -> "Sleep timer"
+        t.endOfSong -> "Sleep timer · end of song"
+        else -> "Sleep timer · ${formatLeft((t.endsAtElapsed ?: now) - now)} left"
+    }
+    MenuRow(Icons.Timer, label) { showSleepTimer() }
+}
+
+private fun formatLeft(ms: Long): String {
+    val total = (ms.coerceAtLeast(0) + 999) / 1000
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val sec = total % 60
+    return if (h > 0) String.format(java.util.Locale.US, "%d:%02d:%02d", h, m, sec) else String.format(java.util.Locale.US, "%d:%02d", m, sec)
+}
+
+/** Picks when to stop playing: after a number of minutes, or at the end of this song. */
+fun AppController.showSleepTimer() {
+    menus.show {
+        val timer by player.sleepTimer.collectAsState()
+        MenuLabel("Stop playing after")
+        listOf(5, 10, 15, 30, 45, 60, 90).forEach { minutes ->
+            MenuRow(Icons.Timer, if (minutes < 60) "$minutes minutes" else if (minutes == 60) "1 hour" else "${minutes / 60} h ${minutes % 60} min") {
+                menus.dismiss()
+                player.setSleepTimer(minutes)
+                toast("Stopping in ${if (minutes < 60) "$minutes minutes" else "$minutes min"}")
+            }
+        }
+        MenuRow(Icons.Music, "End of this song") {
+            menus.dismiss()
+            player.sleepAtEndOfSong()
+            toast("Stopping at the end of this song")
+        }
+        MenuRow(Icons.Pencil, "Custom…") {
+            menus.dismiss()
+            askText("Minutes until playback stops", confirm = "Start") { text ->
+                val minutes = text.filter { it.isDigit() }.toIntOrNull()?.coerceIn(1, 24 * 60)
+                if (minutes == null) {
+                    toast("Enter a number of minutes")
+                } else {
+                    player.setSleepTimer(minutes)
+                    toast("Stopping in $minutes min")
+                }
+            }
+        }
+        if (timer != null) {
+            MenuRow(Icons.CircleX, "Turn off sleep timer", destructive = true) {
+                menus.dismiss()
+                player.cancelSleepTimer()
+                toast("Sleep timer off")
+            }
+        }
     }
 }
 
@@ -828,10 +932,8 @@ private fun AppController.withPlaylistSongs(id: String, title: String, action: (
     }
 }
 
-fun AppController.showPlaylistMenu(item: PlaylistItem, owned: Boolean = false) = scope.launch {
-    // The songs first, so the sheet opens already knowing how many are downloaded. Capped, so a
-    // slow network still opens the sheet (the tile then fills in when the songs arrive).
-    val songs = kotlinx.coroutines.withTimeoutOrNull(4_000) { runCatching { playlistSongs(item.id) }.getOrNull() }
+fun AppController.showPlaylistMenu(item: PlaylistItem, owned: Boolean = false, songs: List<Song>? = null) {
+    // Opens at once; without [songs] the tiles load them in the background (with a spinner).
     menus.show {
         val context = LocalContext.current
         MenuHeader(item.thumbnail, item.title, item.subtitle)

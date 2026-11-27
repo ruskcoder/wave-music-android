@@ -89,18 +89,22 @@ class PlayerSheetState internal constructor(
         scope.launch { animatable.snapTo(animatable.value - with(density) { deltaPx.toDp() }) }
     }
 
-    fun expand(spec: AnimationSpec<Dp> = spring()) {
+    /** [velocityPx] is the release speed, px/s, positive upward; the spring picks it up so the
+     *  sheet keeps the finger's momentum instead of restarting from rest. */
+    fun expand(spec: AnimationSpec<Dp> = SheetEaseSpec, velocityPx: Float = 0f) {
         onAnchorChanged(true)
-        scope.launch { animatable.animateTo(expandedBound, spec) }
+        val v = with(density) { velocityPx.toDp() }
+        scope.launch { animatable.animateTo(expandedBound, spec, initialVelocity = v) }
     }
 
-    fun collapse(spec: AnimationSpec<Dp> = spring()) {
+    fun collapse(spec: AnimationSpec<Dp> = SheetEaseSpec, velocityPx: Float = 0f) {
         onAnchorChanged(false)
-        scope.launch { animatable.animateTo(collapsedBound, spec) }
+        val v = with(density) { velocityPx.toDp() }
+        scope.launch { animatable.animateTo(collapsedBound, spec, initialVelocity = v) }
     }
 
-    fun expandSoft() = expand(spring(stiffness = Spring.StiffnessMediumLow))
-    fun collapseSoft() = collapse(spring(stiffness = Spring.StiffnessMediumLow))
+    fun expandSoft() = expand(SheetEaseSpec)
+    fun collapseSoft() = collapse(SheetEaseSpec)
 
     /**
      * InnerTune's thresholds: a fling faster than 250 px/s decides on its own; otherwise the
@@ -109,13 +113,20 @@ class PlayerSheetState internal constructor(
      */
     fun performFling(velocity: Float) {
         when {
-            velocity > 250 -> expand()
-            velocity < -250 -> collapse()
-            animatable.value > (collapsedBound + expandedBound) / 2 -> expand()
-            else -> collapse()
+            velocity > 250 -> expand(velocityPx = velocity)
+            velocity < -250 -> collapse(velocityPx = velocity)
+            animatable.value > (collapsedBound + expandedBound) / 2 -> expand(velocityPx = velocity)
+            else -> collapse(velocityPx = velocity)
         }
     }
 }
+
+/** After a drag: critically damped (no bounce) and gentle, so it glides into place. */
+private val SheetSpring = spring<Dp>(dampingRatio = 1f, stiffness = 240f, visibilityThreshold = 0.5.dp)
+private val SheetSpringPx = spring<Float>(dampingRatio = 1f, stiffness = 240f, visibilityThreshold = 0.5f)
+
+/** Taps (open the pill, back, collapse button): a timed ease, so it's the same every time. */
+private val SheetEaseSpec = dev.wave.music.ui.components.WaveMotion.sheet<Dp>()
 
 @Composable
 fun rememberPlayerSheetState(collapsedBound: Dp, expandedBound: Dp): PlayerSheetState {
@@ -217,17 +228,33 @@ fun PlayerSheet(
                     },
                     onDragCancel = {
                         tracker.resetTracking()
-                        if (dismissing == true) scope.launch { dismissOffset.animateTo(0f) } else state.collapse()
+                        if (dismissing == true) scope.launch { dismissOffset.animateTo(0f, SheetSpringPx) } else state.collapse()
                     },
                     onDragEnd = {
                         val velocity = -tracker.calculateVelocity().y
                         tracker.resetTracking()
                         if (dismissing == true) {
                             if (dismissOffset.value > dismissThreshold || velocity < -1200f) {
-                                scope.launch { dismissOffset.animateTo(dismissTravel, tween(180)) }
-                                dismiss()
+                                // Carries on down from the finger's speed (never slower than a
+                                // gentle push) until the pill is fully below the screen edge.
+                                val offscreen = state.value.toPx() + 8.dp.toPx()
+                                val minSpeed = 900.dp.toPx()
+                                scope.launch {
+                                    var gone = false
+                                    dismissOffset.animateTo(
+                                        offscreen * 1.25f,
+                                        spring(dampingRatio = 1f, stiffness = 140f),
+                                        initialVelocity = maxOf(-velocity, minSpeed),
+                                    ) {
+                                        if (!gone && value >= offscreen) {
+                                            gone = true
+                                            dismiss()
+                                        }
+                                    }
+                                    if (!gone) dismiss()
+                                }
                             } else {
-                                scope.launch { dismissOffset.animateTo(0f, spring()) }
+                                scope.launch { dismissOffset.animateTo(0f, SheetSpringPx, initialVelocity = -velocity) }
                             }
                         } else {
                             state.performFling(velocity)
@@ -240,7 +267,6 @@ fun PlayerSheet(
                 // A new shape each frame, so the layer sees the outline changed.
                 shape = SheetShape(state.progress)
                 clip = true
-                alpha = 1f - (dismissOffset.value / dismissTravel).coerceIn(0f, 1f)
             },
     ) {
         if (!state.isCollapsed) {

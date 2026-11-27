@@ -131,12 +131,28 @@ internal fun ArtworkStack(
     }
 
     /** Throws the top card off in [direction] (-1 left, 1 right), then changes the song. */
-    fun throwCard(direction: Float, durationMs: Int) {
+    fun throwCard(direction: Float, velocity: Float = 0f) {
         val thrownKey = currentKey
         flying = thrownKey
         scope.launch {
-            drag.animateTo(direction * widthPx * THROW_DISTANCE, tween(durationMs, easing = FastOutLinearInEasing))
-            if (direction < 0) goNext() else goPrevious()
+            val end = direction * widthPx * THROW_DISTANCE
+            // From a swipe: a no-bounce spring that starts at the finger's speed and glides off.
+            // From the skip button (no speed to carry): a timed ease-in-out.
+            val flung = sign(velocity) == direction && abs(velocity) > 0f
+            val spec: androidx.compose.animation.core.AnimationSpec<Float> =
+                if (flung) spring(dampingRatio = 1f, stiffness = 260f, visibilityThreshold = 1f)
+                else tween(340, easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0f, 1f))
+            var changed = false
+            fun change() {
+                if (changed) return
+                changed = true
+                if (direction < 0) goNext() else goPrevious()
+            }
+            // The song changes once the card is out of sight, not after the spring's long tail.
+            drag.animateTo(end, spec, initialVelocity = if (flung) velocity else 0f) {
+                if (abs(value) >= widthPx * 1.05f) change()
+            }
+            change()
             // If the song didn't change after all, bring the card back.
             delay(800)
             if (flying == thrownKey && currentKey == thrownKey) {
@@ -189,7 +205,7 @@ internal fun ArtworkStack(
     SideEffect {
         controller?.throwNext = {
             if (flying == null && canNext) {
-                throwCard(-1f, durationMs = 240)
+                throwCard(-1f)
                 true
             } else {
                 false
@@ -242,10 +258,10 @@ internal fun ArtworkStack(
                             (abs(velocity) > flingPx && (x == 0f || sign(velocity) == sign(x)))
                         )
                     if (thrown) {
-                        throwCard(direction, durationMs = 170)
+                        throwCard(direction, velocity)
                     } else {
                         scope.launch {
-                            drag.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMediumLow), initialVelocity = velocity)
+                            drag.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 300f), initialVelocity = velocity)
                         }
                     }
                 }

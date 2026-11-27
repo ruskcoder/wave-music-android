@@ -1,0 +1,78 @@
+[
+  {
+    "version": "0.3.0",
+    "date": "2026-11-25",
+    "changes": {
+      "Lyrics": [
+        "The lyrics menu has its own tools: Edit, Refetch, Romanize, Offset and Search",
+        "Edit the words, or the timing of synced lyrics, by hand",
+        "Refetch asks the lyrics' provider again, skipping anything saved",
+        "Romanize shows lyrics in other scripts in Latin letters under each line, worked out on the phone",
+        "Offset shifts the lyrics up to 5 seconds sooner or later",
+        "Search every provider by title and artist, filter by word sync, synced or plain, and apply the one you want",
+        "BetterLyrics joins the providers, with lyrics timed word by word",
+        "Lyrics are saved on the phone for each song, so they show offline and load straight away"
+      ],
+      "Player": [
+        "The play button's triangle is smooth again, with a rounded tip, and the play/pause change is cleaner"
+      ],
+      "Options": [
+        "Settings is now Options, opened from the three dots on Home",
+        "History and What's new are buttons at the top of Options",
+        "Turn off the Moods & genres and Charts buttons, or the Liked songs row, in Appearance"
+      ],
+      "Library": [
+        "Downloads show each song's title instead of \"Unknown song\"",
+        "The sort menu is glass, like the rest of the app, and its button lines up with the page edge",
+        "Liked songs no longer mention YouTube Music on the page"
+      ],
+      "Explore": [
+        "Moods & genres names wrap onto a second line instead of being cut off"
+      ],
+      "Backup": [
+        "The backup picker is shorter, with just the choices"
+      ]
+    }
+  },
+  {
+    "version": "0.2.0",
+    "date": "2026-11-25",
+    "changes": {
+      "Playback": [
+        "Songs follow each other with no gap",
+        "Crossfade between songs, from 1 to 12 seconds",
+        "Volume normalization evens out loud and quiet songs",
+        "Skip silence",
+        "A sleep timer in the full player's menu: after a set time or at the end of the song"
+      ],
+      "Library": [
+        "Like songs from their menu; likes sync with YouTube Music when you're signed in",
+        "History of what you've played, and your YouTube Music history",
+        "Sort playlists by date added, name or artist",
+        "A Downloads tab with everything saved on the phone and the space it takes"
+      ],
+      "Explore": [
+        "Moods & genres and Charts, with charts for any region"
+      ],
+      "Phone": [
+        "Android Auto: browse liked songs, playlists, downloads and history in the car",
+        "A home-screen widget",
+        "Back up and restore settings, playlists, sign-ins and downloads"
+      ],
+      "Lyrics": [
+        "Lyrics come from LRCLIB, KuGou and YouTube Music, in the order you choose"
+      ]
+    }
+  },
+  {
+    "version": "0.1.0",
+    "date": "2026-11-24",
+    "changes": {
+      "Wave": [
+        "The first version: YouTube Music search, home, artists, albums and playlists",
+        "Playback built for fast starts on slow connections",
+        "Downloads, lyrics, Discord status and a YouTube Music sign-in"
+      ]
+    }
+  }
+]

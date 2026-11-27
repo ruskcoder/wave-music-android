@@ -348,7 +348,7 @@ fun FullPlayer(ui: UiState, viewModel: PlayerViewModel, onCollapse: () -> Unit) 
     var lyricsOpen by remember { mutableStateOf(false) }
     val lyricsProgress by animateFloatAsState(
         targetValue = if (lyricsOpen) 1f else 0f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = dev.wave.music.ui.components.WaveMotion.sheet(),
         label = "lyrics",
     )
     // How far the lyrics page has been swiped down, 0..1. The page and the player crossfade on
@@ -419,7 +419,7 @@ fun FullPlayer(ui: UiState, viewModel: PlayerViewModel, onCollapse: () -> Unit) 
             val queue = viewModel.queueState.value
             val song = queue.songs.getOrNull(queue.index)
                 ?: ui.currentId?.let { dev.wave.music.data.Song(it, ui.title.orEmpty(), ui.artist.orEmpty(), (ui.durationMs / 1000).toInt()) }
-            song?.let { app.showSongMenu(it) }
+            song?.let { app.showSongMenu(it, inPlayer = true) }
         },
         onArtistClick = {
             val queue = viewModel.queueState.value
@@ -518,7 +518,13 @@ fun FullPlayer(ui: UiState, viewModel: PlayerViewModel, onCollapse: () -> Unit) 
                     progress = { lyricsProgress },
                     onDragFraction = { lyricsDragFraction = it },
                     onClose = { lyricsOpen = false },
-                    onMenuClick = actions.onMenuClick,
+                    // The lyrics page's menu leads with lyrics tools instead of the song's tiles.
+                    onMenuClick = {
+                        val q = viewModel.queueState.value
+                        val song = q.songs.getOrNull(q.index)?.takeIf { it.videoId == ui.currentId }
+                            ?: ui.currentId?.let { dev.wave.music.data.Song(it, ui.title.orEmpty(), ui.artist.orEmpty(), (ui.durationMs / 1000).toInt(), thumbnailUrl = ui.thumbnailUrl) }
+                        song?.let { app.showSongMenu(it, inPlayer = true, lyricsTools = true) }
+                    },
                     onSeekTo = { ms ->
                         if (ui.durationMs > 0) viewModel.seekTo((ms.toFloat() / ui.durationMs).coerceIn(0f, 1f))
                     },
@@ -872,9 +878,26 @@ private fun SwipeCrossfade(
 ) {
     val swipe = LocalArtSwipe.current
     val fading = swipe != null && target != null && target != current
+    // Keyed by text so each line keeps its own state (the marquee's scroll position) as it moves
+    // between slots: when the swipe lands, the incoming line carries on rather than the old
+    // line's marquee jumping onto the new text. A plain song change starts a fresh marquee.
+    val lines = if (fading) listOf(current, target!!) else listOf(current)
     Box(modifier) {
-        content(current, Modifier.graphicsLayer { alpha = if (fading) 1f - swipe!!.progress else 1f })
-        if (fading) content(target!!, Modifier.graphicsLayer { alpha = swipe!!.progress })
+        lines.forEach { text ->
+            androidx.compose.runtime.key(text) {
+                val isCurrent = text == current
+                content(
+                    text,
+                    Modifier.graphicsLayer {
+                        alpha = when {
+                            !fading -> 1f
+                            isCurrent -> 1f - swipe!!.progress
+                            else -> swipe!!.progress
+                        }
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -1458,7 +1481,7 @@ private fun LoopPill() {
 
 /** The device and lyrics pills: same width, icon size and text size. */
 @Composable
-private fun FooterPill(icon: Int, label: String, onClick: () -> Unit, tint: Color = Color.White) {
+internal fun FooterPill(icon: Int, label: String, onClick: () -> Unit, tint: Color = Color.White) {
     val textBackgroundColor = Color.White
     Surface(
         onClick = onClick,
@@ -1467,26 +1490,33 @@ private fun FooterPill(icon: Int, label: String, onClick: () -> Unit, tint: Colo
         contentColor = textBackgroundColor,
         modifier = Modifier.height(36.dp).width(FooterPillWidth),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 12.dp),
-        ) {
-            Icon(
-                painter = painterResource(icon),
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = tint,
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = label,
-                style = LabelMedium,
-                color = tint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
+        // A change of icon or label (the loop pill cycling) crossfades; the pill itself stays.
+        androidx.compose.animation.Crossfade(
+            targetState = Triple(icon, label, tint),
+            animationSpec = androidx.compose.animation.core.tween(220),
+            label = "footerPill",
+        ) { (i, l, t) ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+            ) {
+                Icon(
+                    painter = painterResource(i),
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = t,
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = l,
+                    style = LabelMedium,
+                    color = t,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
         }
     }
 }

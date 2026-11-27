@@ -80,9 +80,15 @@ fun BoxScope.FrostedPageBackground(art: String? = null) {
     }
     if (art != null) {
         // Crossfades rather than blanking when the art changes as the page loads.
+        // A tiny decode stretched over the page is already soft, so the blur can be much lighter
+        // (a big blur over a full-size picture was costing frames as the page slid in).
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val washRequest = remember(art) {
+            coil.request.ImageRequest.Builder(context).data(art).size(64).transformations(TrimLetterbox).crossfade(true).build()
+        }
         CrossfadeImage(
             key = art,
-            model = rememberArtRequest(art),
+            model = washRequest,
             modifier = Modifier.matchParentSize(),
             imageModifier = Modifier
                 .fillMaxSize()
@@ -91,7 +97,7 @@ fun BoxScope.FrostedPageBackground(art: String? = null) {
                     scaleY = 1.3f
                     alpha = 0.55f
                 }
-                .blur(90.dp),
+                .blur(40.dp),
         )
     }
     Box(
@@ -134,9 +140,13 @@ val LocalPageTint = staticCompositionLocalOf<Color?> { null }
 @Composable
 fun FrostedPage(art: String? = null, content: @Composable BoxScope.() -> Unit) {
     val tint = rememberArtTint(art)
-    Box(Modifier.fillMaxSize()) {
+    // The art wash's colours down the page; without art the page shows what's under it, so the
+    // shell's backdrop colours carry through.
+    val backdrop = rememberBackdropColors(art, zoom = 1.3f)
+    val shown = if (art != null) backdrop else LocalBackdropColors.current
+    Box(Modifier.fillMaxSize().then(if (art != null) Modifier.backdropColors(backdrop) else Modifier)) {
         FrostedPageBackground(art)
-        androidx.compose.runtime.CompositionLocalProvider(LocalPageTint provides tint) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalPageTint provides tint, LocalBackdropColors provides shown) {
             content()
         }
     }

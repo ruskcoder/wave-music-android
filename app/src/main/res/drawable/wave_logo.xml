@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The Wave mark's three lines alone (no background), for the top bar. Tinted in code. -->
+<!-- The Wave mark (three bars and the two side dots) alone, no background, for the top bar. Tinted in code. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="28dp"
+    android:width="31.62dp"
     android:height="28dp"
-    android:viewportWidth="250"
-    android:viewportHeight="297">
-    <group android:translateX="-131" android:translateY="-107">
-        <path android:pathData="M256,129V382" android:strokeWidth="44" android:strokeLineCap="round" android:strokeColor="#FFFFFF" />
-        <path android:pathData="M153,204L153,307" android:strokeWidth="44" android:strokeLineCap="round" android:strokeColor="#FFFFFF" />
-        <path android:pathData="M359,204L359,307" android:strokeWidth="44" android:strokeLineCap="round" android:strokeColor="#FFFFFF" />
+    android:viewportWidth="332"
+    android:viewportHeight="294">
+    <group android:translateX="-90" android:translateY="-109">
+        <path android:pathData="M256,131L256,381" android:strokeWidth="44" android:strokeLineCap="round" android:strokeColor="#FFFFFF" />
+        <path android:pathData="M184,192L184,320" android:strokeWidth="44" android:strokeLineCap="round" android:strokeColor="#FFFFFF" />
+        <path android:pathData="M328,193L328,321" android:strokeWidth="44" android:strokeLineCap="round" android:strokeColor="#FFFFFF" />
+        <path android:pathData="M378,256a22,22 0,1 0,44 0a22,22 0,1 0,-44 0Z" android:fillColor="#FFFFFF" />
+        <path android:pathData="M90,257a22,22 0,1 0,44 0a22,22 0,1 0,-44 0Z" android:fillColor="#FFFFFF" />
     </group>
 </vector>

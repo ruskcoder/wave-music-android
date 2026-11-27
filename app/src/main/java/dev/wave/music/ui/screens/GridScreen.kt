@@ -32,6 +32,7 @@ import dev.wave.music.ui.nav.LocalApp
 import dev.wave.music.ui.nav.Load
 import dev.wave.music.ui.nav.Retry
 import dev.wave.music.ui.nav.rememberLoad
+import dev.wave.music.ui.nav.rememberPageLoad
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 /** "See all" for an artist's albums, singles and the like: a grid of cards that pages as you scroll. */
@@ -39,7 +40,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 fun GridScreen(ref: BrowseRef, title: String, contentPadding: PaddingValues) {
     val app = LocalApp.current
     val retry = remember { Retry() }
-    val load = rememberLoad(ref, retry) { app.ytm.grid(ref) }
+    val load = rememberPageLoad(ref, retry) { grid(ref) }
     val page = (load as? Load.Ready)?.value
     val state = rememberLazyGridState()
     val items = remember(page) { mutableStateListOf<YtItem>().apply { page?.items?.let(::addAll) } }

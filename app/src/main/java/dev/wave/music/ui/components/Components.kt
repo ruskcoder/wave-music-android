@@ -113,6 +113,25 @@ object Icons {
     val CircleCheck = LucideR.drawable.lucide_ic_circle_check
     val Gamepad = LucideR.drawable.lucide_ic_gamepad_2
     val Pipette = LucideR.drawable.lucide_ic_pipette
+    val ArrowUpDown = LucideR.drawable.lucide_ic_arrow_up_down
+    val SortDescending = LucideR.drawable.lucide_ic_arrow_down_wide_narrow
+    val SortAscending = LucideR.drawable.lucide_ic_arrow_up_narrow_wide
+    val Timer = LucideR.drawable.lucide_ic_timer
+    val TrendingUp = LucideR.drawable.lucide_ic_trending_up
+    val Smile = LucideR.drawable.lucide_ic_smile
+    val HardDrive = LucideR.drawable.lucide_ic_hard_drive
+    val DatabaseBackup = LucideR.drawable.lucide_ic_database_backup
+    val Archive = LucideR.drawable.lucide_ic_archive
+    val ArchiveRestore = LucideR.drawable.lucide_ic_archive_restore
+    val Waves = LucideR.drawable.lucide_ic_waves
+    val FastForward = LucideR.drawable.lucide_ic_fast_forward
+    val Globe = LucideR.drawable.lucide_ic_globe
+    val Sliders = LucideR.drawable.lucide_ic_sliders_horizontal
+    val Languages = LucideR.drawable.lucide_ic_languages
+    val Minus = LucideR.drawable.lucide_ic_minus
+    val Clock = LucideR.drawable.lucide_ic_clock
+    val FilePen = LucideR.drawable.lucide_ic_file_pen_line
+    val TextSearch = LucideR.drawable.lucide_ic_text_search
 
     val PlayFilled = dev.wave.music.R.drawable.wave_play_filled
     val PauseFilled = dev.wave.music.R.drawable.wave_pause_filled
@@ -141,13 +160,13 @@ fun WaveIcon(
  * sampling area so the edges don't fade toward transparent.
  */
 @Composable
-fun rememberGlassStyle(progress: Float = 1f): HazeBlurStyle {
+fun rememberGlassStyle(progress: Float = 1f, tint: Float = 1f): HazeBlurStyle {
     val colors = LocalWaveColors.current
     val background = MaterialTheme.colorScheme.background
     // [progress] (0–1) grows the blur and tint together, for bars that frost in as a page
     // scrolls. Stepped so a scroll doesn't build a new style every frame.
     val p = (kotlin.math.round(progress.coerceIn(0f, 1f) * 40f) / 40f)
-    return remember(colors, background, p) {
+    return remember(colors, background, p, tint) {
         HazeBlurStyle {
             // Haze samples one blur radius past the bar's edges, so a big radius pulls in a glow
             // from content just outside the bar. A small one keeps that to a few dp.
@@ -159,10 +178,10 @@ fun rememberGlassStyle(progress: Float = 1f): HazeBlurStyle {
                     HazeColorEffect.colorFilter(
                         ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.8f) }),
                     ),
-                    HazeColorEffect.tint(colors.glass.copy(alpha = colors.glass.alpha * p)),
+                    HazeColorEffect.tint(colors.glass.copy(alpha = colors.glass.alpha * p * tint)),
                 ),
             )
-            fallbackColorEffect(HazeColorEffect.tint(colors.glassFallback))
+            fallbackColorEffect(HazeColorEffect.tint(colors.glassFallback.copy(alpha = colors.glassFallback.alpha * (0.75f + 0.25f * tint))))
         }
     }
 }

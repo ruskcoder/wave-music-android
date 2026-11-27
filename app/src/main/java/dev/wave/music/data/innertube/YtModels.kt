@@ -127,6 +127,17 @@ data class GridPage(val title: String?, val items: List<YtItem>, val continuatio
 
 data class HomePage(val sections: List<Section>, val continuation: String?)
 
+/** A button on the "Moods & genres" page. [color] is its ARGB stripe colour from YouTube. */
+data class MoodItem(val title: String, val color: Int?, val ref: BrowseRef)
+
+data class MoodGroup(val title: String, val items: List<MoodItem>)
+
+/**
+ * The charts page. [countries] are the region codes it can show ("ZZ" is global) and [selected]
+ * is the name of the one showing.
+ */
+data class ChartsPage(val sections: List<Section>, val countries: List<String>, val selected: String?)
+
 data class AccountInfo(val name: String, val email: String?, val photo: String?)
 
 data class SearchSuggestions(val queries: List<String>, val items: List<YtItem>)

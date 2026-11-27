@@ -65,6 +65,8 @@ import dev.wave.music.ui.nav.Route
 import dev.wave.music.ui.theme.LocalWaveColors
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.roundToInt
+import androidx.compose.runtime.setValue
 
 /*
  * Settings, split into pages like BlueSync's: a frosted page per topic, rows grouped on inset
@@ -72,7 +74,7 @@ import java.util.Locale
  */
 
 @Composable
-private fun SettingsPage(title: String, contentPadding: PaddingValues, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsPage(title: String, contentPadding: PaddingValues, content: @Composable ColumnScope.() -> Unit) {
     val entry = LocalNavEntry.current
     val scroll = rememberScrollState()
     val fade = with(androidx.compose.ui.platform.LocalDensity.current) { 120.dp.toPx() }
@@ -93,7 +95,7 @@ private fun SettingsPage(title: String, contentPadding: PaddingValues, content: 
 }
 
 @Composable
-private fun Group(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
+internal fun Group(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.padding(bottom = 22.dp)) {
         if (title != null) {
             Text(
@@ -109,7 +111,7 @@ private fun Group(title: String? = null, content: @Composable ColumnScope.() -> 
 }
 
 @Composable
-private fun SettingsRow(
+internal fun SettingsRow(
     title: String,
     icon: Int? = null,
     /** Only the Playback page uses these; every other row is its title alone. */
@@ -145,7 +147,7 @@ private fun SettingsRow(
 }
 
 @Composable
-private fun ToggleRow(title: String, checked: Boolean, icon: Int? = null, description: String? = null, onChange: (Boolean) -> Unit) {
+internal fun ToggleRow(title: String, checked: Boolean, icon: Int? = null, description: String? = null, onChange: (Boolean) -> Unit) {
     val colors = LocalWaveColors.current
     SettingsRow(
         title = title,
@@ -175,7 +177,20 @@ fun SettingsHomeScreen(contentPadding: PaddingValues) {
     val colors = LocalWaveColors.current
     val account by (app.player.getApplication<dev.wave.music.WaveApp>()).account.info.collectAsState()
     val a = account
-    SettingsPage("Settings", contentPadding) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val settings by app.player.settings.collectAsStateWithLifecycle()
+    val newest = androidx.compose.runtime.remember { dev.wave.music.data.WhatsNew.entries(context).firstOrNull()?.key }
+    val unread = newest != null && settings.whatsNewSeen != newest
+    // What's new and History sit in the page bar, at its right edge.
+    val entry = LocalNavEntry.current
+    androidx.compose.runtime.SideEffect {
+        entry?.actions = {
+            WhatsNewButton(unread) { app.open(Route.WhatsNew) }
+            dev.wave.music.ui.components.IconCircle(Icons.History, onClick = { app.open(Route.History) }, tint = colors.content)
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(entry) { onDispose { entry?.actions = null } }
+    SettingsPage("Options", contentPadding) {
         // Profile: a big centred avatar and name, as in BlueSync.
         Column(
             Modifier
@@ -219,12 +234,16 @@ fun SettingsHomeScreen(contentPadding: PaddingValues) {
         }
         Group("Listening") {
             SettingsRow("Playback", Icons.AudioLines, chevron = true) { app.open(Route.Playback) }
+            SettingsRow("Lyrics", Icons.Lyrics, chevron = true) { app.open(Route.Lyrics) }
         }
         Group("Personalize") {
             SettingsRow("Appearance", Icons.Palette, chevron = true) { app.open(Route.Appearance) }
         }
         Group("Integrations") {
             SettingsRow("Discord", Icons.Gamepad, chevron = true) { app.open(Route.Discord) }
+        }
+        Group("Your data") {
+            SettingsRow("Backup and restore", Icons.DatabaseBackup, chevron = true) { app.open(Route.Backup) }
         }
         Group("Advanced") {
             SettingsRow("Developer", Icons.Code, chevron = true) { app.open(Route.Developer) }
@@ -246,6 +265,20 @@ fun AppearanceScreen(contentPadding: PaddingValues) {
                 settings.darkTheme,
                 icon = if (settings.darkTheme) Icons.Moon else Icons.Sun,
             ) { on -> app.player.updateSettings { it.copy(darkTheme = on) } }
+        }
+        BackgroundPicker(settings = settings, onChange = app.player::updateSettings)
+        Spacer(Modifier.height(22.dp))
+        Group("Home and library") {
+            ToggleRow(
+                "Moods & genres and Charts",
+                settings.showExplore,
+                icon = Icons.TrendingUp,
+            ) { on -> app.player.updateSettings { it.copy(showExplore = on) } }
+            ToggleRow(
+                "Liked songs",
+                settings.showLikedSongs,
+                icon = Icons.Heart,
+            ) { on -> app.player.updateSettings { it.copy(showLikedSongs = on) } }
         }
         Text(
             "Accent color",
@@ -287,6 +320,24 @@ fun PlaybackScreen(contentPadding: PaddingValues) {
     val settings by app.player.settings.collectAsStateWithLifecycle()
     val ui by app.player.ui.collectAsStateWithLifecycle()
     SettingsPage("Playback", contentPadding) {
+        Group("Sound") {
+            ToggleRow(
+                "Volume normalization",
+                settings.normalizeVolume,
+                description = "Evens out loud and quiet songs, using YouTube's loudness measurement of each one.",
+            ) { on -> app.player.updateSettings { it.copy(normalizeVolume = on) } }
+            ToggleRow(
+                "Skip silence",
+                settings.skipSilence,
+                description = "Skips silent stretches, like long quiet intros and gaps inside a track.",
+            ) { on -> app.player.updateSettings { it.copy(skipSilence = on) } }
+            ToggleRow(
+                "Crossfade",
+                settings.crossfadeSec > 0,
+                description = "Fades each song into the next. Off, songs follow each other with no gap.",
+            ) { on -> app.player.updateSettings { it.copy(crossfadeSec = if (on) 6 else 0) } }
+            if (settings.crossfadeSec > 0) CrossfadeLength(settings.crossfadeSec) { sec -> app.player.updateSettings { it.copy(crossfadeSec = sec) } }
+        }
         Group("Quality") {
             qualityOptions.forEach { o -> ToggleRow(o.title, o.isOn(settings), description = o.detail) { on -> app.player.updateSettings { o.set(it, on) } } }
         }
@@ -296,6 +347,31 @@ fun PlaybackScreen(contentPadding: PaddingValues) {
         Group("Storage") {
             SettingsRow("Clear URL and audio caches", Icons.Trash, description = ui.notice, destructive = true) { app.player.clearCaches() }
         }
+    }
+}
+
+/** How long the crossfade overlap is, 1 to 12 seconds. */
+@Composable
+private fun CrossfadeLength(seconds: Int, onChange: (Int) -> Unit) {
+    val colors = LocalWaveColors.current
+    var dragging by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<Int?>(null) }
+    val shown = dragging ?: seconds
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 16.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Crossfade length", fontSize = 18.sp, fontWeight = FontWeight.Medium, color = colors.content, modifier = Modifier.weight(1f))
+            Text("$shown s", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.accent)
+        }
+        Spacer(Modifier.height(10.dp))
+        dev.wave.music.ui.components.PillSlider(
+            value = (shown - 1) / 11f,
+            onValueChange = { f -> dragging = (1 + (f * 11).roundToInt()).coerceIn(1, 12) },
+            onValueChangeFinished = {
+                dragging?.let(onChange)
+                dragging = null
+            },
+            track = controlTint(),
+            fill = colors.accent,
+        )
     }
 }
 

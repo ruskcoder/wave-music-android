@@ -102,7 +102,7 @@ class QueueController(private val scope: CoroutineScope) {
     /** Distance the sheet rises when opening, in px: a chevron drag of this much opens it fully. */
     var travelPx = 1000f
 
-    private val settleSpec = spring<Float>(stiffness = Spring.StiffnessMediumLow)
+    private val settleSpec = dev.wave.music.ui.components.WaveMotion.sheet<Float>()
 
     private var settleJob: kotlinx.coroutines.Job? = null
 

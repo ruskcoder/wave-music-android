@@ -17,7 +17,7 @@ import dev.wave.music.ui.UiState
 /**
  * What the media session (notification, lock screen, headset buttons) sees and controls.
  *
- * Wave builds a fresh ExoPlayer for every song, so the session can't hold one directly. This
+ * Wave hands songs between players (crossfade), so the session can't hold one directly. This
  * player mirrors the view model's state instead (one item: the song now loaded) and forwards the
  * session's commands back to it. Call [update] whenever the state changes.
  */
@@ -43,6 +43,11 @@ class SessionPlayer(private val vm: PlayerViewModel) : SimpleBasePlayer(Looper.g
                 Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
                 Player.COMMAND_GET_TIMELINE,
                 Player.COMMAND_GET_METADATA,
+                // Android Auto and other browsers start playback by setting items; the view
+                // model builds the real queue (see AutoLibrary), so these are accepted as-is.
+                Player.COMMAND_SET_MEDIA_ITEM,
+                Player.COMMAND_CHANGE_MEDIA_ITEMS,
+                Player.COMMAND_PREPARE,
             )
             .apply {
                 if (s.hasNext) addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
@@ -99,6 +104,14 @@ class SessionPlayer(private val vm: PlayerViewModel) : SimpleBasePlayer(Looper.g
         }
         return Futures.immediateVoidFuture()
     }
+
+    override fun handleSetMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<*> =
+        Futures.immediateVoidFuture()
+
+    override fun handleAddMediaItems(index: Int, mediaItems: MutableList<MediaItem>): ListenableFuture<*> =
+        Futures.immediateVoidFuture()
+
+    override fun handlePrepare(): ListenableFuture<*> = Futures.immediateVoidFuture()
 
     override fun handleStop(): ListenableFuture<*> {
         vm.stop()

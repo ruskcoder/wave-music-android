@@ -28,8 +28,16 @@ class WaveApp : Application(), coil.ImageLoaderFactory {
      */
     override fun newImageLoader(): coil.ImageLoader =
         coil.ImageLoader.Builder(this)
-            .okHttpClient { okHttp }
+            // Its own request dispatcher: OkHttp's default of 5 per host, shared with page and
+            // stream requests, left rows grey while a fast scroll queued dozens of thumbnails.
+            .okHttpClient {
+                okHttp.newBuilder()
+                    .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 16 })
+                    .build()
+            }
             .respectCacheHeaders(false)
+            .memoryCache { coil.memory.MemoryCache.Builder(this).maxSizePercent(0.3).build() }
+            .diskCache { coil.disk.DiskCache.Builder().directory(cacheDir.resolve("image_cache")).maxSizeBytes(250L * 1024 * 1024).build() }
             .build()
 
     /**
@@ -45,7 +53,9 @@ class WaveApp : Application(), coil.ImageLoaderFactory {
 
     val settings: SettingsStore by lazy { SettingsStore(this) }
     val resolver: StreamResolver by lazy { StreamResolver(this) }
-    val lyrics: dev.wave.music.data.LyricsRepository by lazy { dev.wave.music.data.LyricsRepository(okHttp) }
+    val lyrics: dev.wave.music.data.LyricsRepository by lazy {
+        dev.wave.music.data.LyricsRepository(okHttp, { ytm }, { settings.state.value }, File(filesDir, "lyrics"))
+    }
     val account: dev.wave.music.data.AccountStore by lazy { dev.wave.music.data.AccountStore(this) }
     val ytm: dev.wave.music.data.innertube.YouTubeMusic by lazy {
         dev.wave.music.data.innertube.YouTubeMusic(
@@ -58,6 +68,19 @@ class WaveApp : Application(), coil.ImageLoaderFactory {
     val library: dev.wave.music.data.LibraryStore by lazy {
         dev.wave.music.data.LibraryStore(this, ytm, account, appScope)
     }
+
+    val likes: dev.wave.music.data.LikesStore by lazy { dev.wave.music.data.LikesStore(this, ytm, account, appScope) }
+    val history: dev.wave.music.data.HistoryStore by lazy { dev.wave.music.data.HistoryStore(this, appScope) }
+    val lyricsEdits: dev.wave.music.data.LyricsEditStore by lazy { dev.wave.music.data.LyricsEditStore(this, appScope) }
+    val sorts: dev.wave.music.data.SortStore by lazy { dev.wave.music.data.SortStore(this) }
+    val backup: dev.wave.music.data.BackupManager by lazy { dev.wave.music.data.BackupManager(this) }
+    val loudness: dev.wave.music.data.LoudnessStore by lazy { dev.wave.music.data.LoudnessStore(this, ytm) }
+
+    /**
+     * The one player for the whole process. It lives here rather than in the activity so Android
+     * Auto, the home-screen widget and the media notification keep working with no activity open.
+     */
+    val player: dev.wave.music.ui.PlayerViewModel by lazy { dev.wave.music.ui.PlayerViewModel(this) }
 
     val downloads: dev.wave.music.data.DownloadStore by lazy { dev.wave.music.data.DownloadStore(this) }
     val preloader: dev.wave.music.data.Preloader by lazy { dev.wave.music.data.Preloader(this) }
@@ -73,11 +96,11 @@ class WaveApp : Application(), coil.ImageLoaderFactory {
         )
     }
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** The player's media session, published by [dev.wave.music.player.PlaybackService]. */
     @Volatile
-    var mediaSession: androidx.media3.session.MediaSession? = null
+    var mediaSession: androidx.media3.session.MediaLibraryService.MediaLibrarySession? = null
 
     override fun onCreate() {
         super.onCreate()

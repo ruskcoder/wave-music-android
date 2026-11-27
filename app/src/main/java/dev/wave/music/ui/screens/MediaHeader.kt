@@ -30,6 +30,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -51,6 +53,7 @@ import dev.wave.music.ui.components.IconCircle
 import dev.wave.music.ui.components.Icons
 import dev.wave.music.ui.components.PillButton
 import dev.wave.music.ui.components.controlTint
+import dev.wave.music.ui.components.WaveIcon
 import dev.wave.music.ui.components.skeleton
 import androidx.compose.foundation.layout.size
 import dev.wave.music.ui.nav.LocalNavEntry
@@ -80,6 +83,10 @@ fun ImmersiveHeader(
     subtitleDim: Boolean = false,
     /** Told the title's top edge, in px from the header's top (see [PageSearchScroll]). */
     onTitleTop: (Int) -> Unit = {},
+    /** Drawn at the right end of the title block, e.g. the songs' sort button. */
+    trailing: (@Composable () -> Unit)? = null,
+    /** A small spinner after the subtitle: the saved copy shows while the fresh page loads. */
+    refreshing: Boolean = false,
 ) {
     val colors = LocalWaveColors.current
     BoxWithConstraints(modifier.fillMaxWidth()) {
@@ -116,22 +123,23 @@ fun ImmersiveHeader(
                         }
                     }.toTypedArray()
                     drawRect(Brush.verticalGradient(*stops), blendMode = BlendMode.DstIn)
-                    // A light scrim under the status bar, clearing just below it.
-                    if (statusBarPx > 0f) {
-                        val clear = statusBarPx + 28.dp.toPx()
-                        drawRect(
-                            Brush.verticalGradient(
-                                0f to Color.Black.copy(alpha = 0.38f),
-                                statusBarPx / clear to Color.Black.copy(alpha = 0.26f),
-                                1f to Color.Transparent,
-                                startY = 0f,
-                                endY = clear,
-                            ),
-                        )
-                    }
+                    // A scrim under the status bar and the page bar, so their white icons stay
+                    // readable over bright art. It eases out a little below the bar.
+                    val barBottom = statusBarPx + 64.dp.toPx()
+                    val clear = barBottom + 36.dp.toPx()
+                    drawRect(
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = 0.42f),
+                            statusBarPx / clear to Color.Black.copy(alpha = 0.34f),
+                            barBottom / clear to Color.Black.copy(alpha = 0.18f),
+                            1f to Color.Transparent,
+                            startY = 0f,
+                            endY = clear,
+                        ),
+                    )
                 },
         )
-        Column(
+        Row(
             Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
@@ -140,7 +148,9 @@ fun ImmersiveHeader(
                     onTitleTop((with(density) { height.toPx() } - it.height).toInt().coerceAtLeast(0))
                 }
                 .padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.Bottom,
         ) {
+        Column(Modifier.weight(1f)) {
             // Each skeleton holds an invisible line of the same text style, so it's exactly as
             // tall as the text that replaces it and nothing moves when the page loads.
             val titleBlank = title.isBlank() && loading
@@ -158,23 +168,42 @@ fun ImmersiveHeader(
                 )
             }
             if (subtitle != null && subtitle.isNotEmpty()) {
-                Text(
-                    subtitle,
-                    fontSize = 16.sp,
-                    fontWeight = if (subtitleDim) FontWeight.Medium else FontWeight.SemiBold,
-                    color = when {
-                        onSubtitleClick != null -> colors.accent
-                        subtitleDim -> colors.contentDim
-                        else -> colors.content
-                    },
-                    lineHeight = 18.sp,
-                    style = TightText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .padding(top = 4.dp)
-                        .then(if (onSubtitleClick != null) Modifier.clickableNoRipple(onSubtitleClick) else Modifier),
-                )
+                val subtitleColor = when {
+                    onSubtitleClick != null -> colors.accent
+                    subtitleDim -> colors.contentDim
+                    else -> colors.content
+                }
+                androidx.compose.foundation.layout.Row(Modifier.padding(top = 4.dp)) {
+                    Text(
+                        subtitle,
+                        fontSize = 16.sp,
+                        fontWeight = if (subtitleDim) FontWeight.Medium else FontWeight.SemiBold,
+                        color = subtitleColor,
+                        lineHeight = 18.sp,
+                        style = TightText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .alignBy(androidx.compose.ui.layout.LastBaseline)
+                            .then(if (onSubtitleClick != null) Modifier.clickableNoRipple(onSubtitleClick) else Modifier),
+                    )
+                    // After the song count, in its colour and size, sitting on its baseline
+                    // (in line with the letters): the saved copy shows while the fresh one loads.
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = refreshing,
+                        enter = androidx.compose.animation.fadeIn(),
+                        exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(400)),
+                        modifier = Modifier.alignBy { it.measuredHeight },
+                    ) {
+                        val spinner = with(LocalDensity.current) { 13.sp.toDp() }
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.padding(start = 7.dp).size(spinner),
+                            color = subtitleColor,
+                            strokeWidth = 1.75.dp,
+                            trackColor = Color.Transparent,
+                        )
+                    }
+                }
             }
             if ((subtitle == null || subtitle.isEmpty()) && loading) {
                 SkeletonOver(true, width = 120.dp, bar = 13.dp, modifier = Modifier.padding(top = 4.dp)) {
@@ -191,6 +220,73 @@ fun ImmersiveHeader(
                 }
             }
         }
+        if (trailing != null) {
+            Spacer(Modifier.width(8.dp))
+            trailing()
+        }
+        }
+    }
+}
+
+/**
+ * The sort button beside a song list's title: opens a menu of what to sort by (date added, name,
+ * artist) and which way round.
+ */
+@Composable
+fun SortButton(order: dev.wave.music.data.SortOrder, onChange: (dev.wave.music.data.SortOrder) -> Unit) {
+    val colors = LocalWaveColors.current
+    val app = dev.wave.music.ui.nav.LocalApp.current
+    var bounds by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    IconCircle(
+        if (order.descending) Icons.SortDescending else Icons.SortAscending,
+        onClick = {
+            app.menus.showPopup(bounds) {
+                dev.wave.music.ui.menus.PopupLabel("Sort by")
+                dev.wave.music.data.SongSort.entries.forEach { sort ->
+                    dev.wave.music.ui.menus.PopupItem(sort.label, checked = order.sort == sort) {
+                        // Dates read newest first by default; names and artists A to Z.
+                        val descending = if (order.sort == sort) order.descending else sort == dev.wave.music.data.SongSort.DateAdded
+                        onChange(dev.wave.music.data.SortOrder(sort, descending))
+                        app.menus.dismissPopup()
+                    }
+                }
+                dev.wave.music.ui.menus.PopupDivider()
+                val (upLabel, downLabel) = if (order.sort == dev.wave.music.data.SongSort.DateAdded) "Oldest first" to "Newest first" else "A to Z" to "Z to A"
+                listOf(false to upLabel, true to downLabel).forEach { (descending, label) ->
+                    dev.wave.music.ui.menus.PopupItem(
+                        label,
+                        checked = order.descending == descending,
+                        icon = if (descending) Icons.SortDescending else Icons.SortAscending,
+                    ) {
+                        onChange(order.copy(descending = descending))
+                        app.menus.dismissPopup()
+                    }
+                }
+            }
+        },
+        tint = colors.content,
+        size = 44.dp,
+        iconSize = 20.dp,
+        background = controlTint(),
+        modifier = Modifier.onGloballyPositioned { bounds = it.boundsInRoot() },
+    )
+}
+
+/**
+ * The sort a song list uses, saved per list ([key]) between launches. [default] applies until the
+ * user picks one.
+ */
+@Composable
+fun rememberSort(key: String, default: dev.wave.music.data.SortOrder): androidx.compose.runtime.MutableState<dev.wave.music.data.SortOrder> {
+    val app = dev.wave.music.ui.nav.LocalApp.current
+    val state = androidx.compose.runtime.remember(key) { androidx.compose.runtime.mutableStateOf(app.wave.sorts.get(key, default)) }
+    return object : androidx.compose.runtime.MutableState<dev.wave.music.data.SortOrder> by state {
+        override var value: dev.wave.music.data.SortOrder
+            get() = state.value
+            set(v) {
+                state.value = v
+                app.wave.sorts.set(key, v)
+            }
     }
 }
 
@@ -306,7 +402,7 @@ fun rememberPageSearch(): String {
 /**
  * Scroll rules while a page's search is open, for a list whose first item is an
  * [ImmersiveHeader]: opening the search scrolls the banner away until the title sits just under
- * the bar, and the list can't be pulled back above that. A spacer at the end ([searchFill]) grows
+ * the bar (it can still be scrolled back up). A spacer at the end ([searchFill]) grows
  * as needed so even a few results (or none) can still scroll that far.
  */
 @androidx.compose.runtime.Stable
@@ -325,10 +421,9 @@ class PageSearchScroll internal constructor(private val listState: LazyListState
             available: androidx.compose.ui.geometry.Offset,
             source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
         ): androidx.compose.ui.geometry.Offset {
-            // Only pulling the list down (towards the banner) is limited.
-            if (!searching || available.y <= 0f || listState.firstVisibleItemIndex > 0) return androidx.compose.ui.geometry.Offset.Zero
-            val room = (listState.firstVisibleItemScrollOffset - anchorOffset).coerceAtLeast(0)
-            return if (available.y > room) androidx.compose.ui.geometry.Offset(0f, available.y - room) else androidx.compose.ui.geometry.Offset.Zero
+            // The list is left free: opening the search scrolls to the anchor, but the user can
+            // still pull the banner back into view.
+            return androidx.compose.ui.geometry.Offset.Zero
         }
     }
 

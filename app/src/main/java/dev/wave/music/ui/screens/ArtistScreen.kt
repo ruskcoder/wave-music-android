@@ -40,6 +40,7 @@ import dev.wave.music.ui.nav.Load
 import dev.wave.music.ui.nav.Retry
 import dev.wave.music.ui.nav.Route
 import dev.wave.music.ui.nav.rememberLoad
+import dev.wave.music.ui.nav.rememberPageLoad
 import dev.wave.music.ui.theme.LocalWaveColors
 
 @Composable
@@ -47,7 +48,7 @@ fun ArtistScreen(id: String, preview: ArtistItem?, contentPadding: PaddingValues
     val app = LocalApp.current
     val colors = LocalWaveColors.current
     val retry = remember { Retry() }
-    val load = rememberLoad(id, retry) { app.ytm.artist(id) }
+    val load = rememberPageLoad(id, retry) { artist(id) }
     val page = (load as? Load.Ready)?.value
     val listState = rememberLazyListState()
     val libraryState by app.library.state.collectAsState()

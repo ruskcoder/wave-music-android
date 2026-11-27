@@ -12,8 +12,8 @@ android {
         applicationId = "dev.wave.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 3
+        versionName = "0.3.0"
     }
 
     buildTypes {
@@ -77,6 +77,7 @@ dependencies {
     implementation(libs.haze.blur)
     implementation(libs.lucide.icons)
     implementation(libs.androidx.palette)
+    implementation(libs.androidx.graphics.shapes)
 
     coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
 }

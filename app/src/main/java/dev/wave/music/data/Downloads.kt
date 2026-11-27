@@ -33,6 +33,9 @@ sealed interface DownloadState {
     data class Done(val bytes: Long) : DownloadState
 }
 
+/** A saved song's details, for the Downloads page. [addedAtMs] is when it was asked for. */
+data class DownloadedSong(val song: Song, val addedAtMs: Long)
+
 /** Low-priority threads for downloads and preloading, so they never compete with the UI. */
 internal val BackgroundDispatcher = Executors.newFixedThreadPool(2) { r ->
     Thread(r, "wave-background").apply {
@@ -58,6 +61,14 @@ class DownloadStore(private val app: WaveApp) {
     )
     val states: StateFlow<Map<String, DownloadState>> = _states.asStateFlow()
 
+    /** Song details for every download (by video ID), kept in downloads.json beside the files. */
+    private val metaFile = File(app.filesDir, "downloads.json")
+    private val _songs = MutableStateFlow(readMeta())
+    val songs: StateFlow<Map<String, DownloadedSong>> = _songs.asStateFlow()
+
+    /** Bytes the finished downloads take up. */
+    fun usedBytes(): Long = _states.value.values.sumOf { (it as? DownloadState.Done)?.bytes ?: 0L }
+
     init {
         dir.listFiles().orEmpty().filter { it.name.endsWith(".part") }.forEach { it.delete() }
         scope.launch { for (id in queue) fetch(id) }
@@ -68,6 +79,11 @@ class DownloadStore(private val app: WaveApp) {
     fun isDownloaded(videoId: String) = _states.value[videoId] is DownloadState.Done
 
     fun download(songs: List<Song>) {
+        val now = System.currentTimeMillis()
+        _songs.update { map ->
+            map + songs.mapIndexed { i, s -> s.videoId to (map[s.videoId]?.copy(song = s) ?: DownloadedSong(s, now - i)) }
+        }
+        saveMeta()
         var queued = false
         songs.map { it.videoId }.distinct().forEach { id ->
             if (_states.value[id] != null) return@forEach
@@ -82,7 +98,54 @@ class DownloadStore(private val app: WaveApp) {
     fun remove(videoId: String) {
         File(dir, videoId).delete()
         _states.update { it - videoId }
+        _songs.update { it - videoId }
+        saveMeta()
     }
+
+    @Volatile private var backfilling = false
+
+    /**
+     * Songs downloaded before their details were saved show as "Unknown song": this looks each one
+     * up on YouTube Music (the song a radio for it starts with) and saves what it finds. Dated by
+     * the file, so they sort among the rest. Needs a connection; does nothing offline.
+     */
+    suspend fun backfillMissing() {
+        if (backfilling || !isOnline(app)) return
+        backfilling = true
+        try {
+            val missing = _states.value.filterValues { it is DownloadState.Done }.keys - _songs.value.keys
+            for (id in missing) {
+                val song = runCatching { app.ytm.radio(id).first.firstOrNull { it.videoId == id } }.getOrNull() ?: continue
+                val added = File(dir, id).lastModified().takeIf { it > 0 } ?: 0L
+                _songs.update { it + (id to DownloadedSong(song, added)) }
+            }
+            if (missing.isNotEmpty()) saveMeta()
+        } finally {
+            backfilling = false
+        }
+    }
+
+    private fun saveMeta() {
+        val snapshot = _songs.value
+        scope.launch { writeMeta(snapshot) }
+    }
+
+    @Synchronized
+    private fun writeMeta(map: Map<String, DownloadedSong>) {
+        val a = org.json.JSONArray(map.values.map { LibraryStore.songJson(it.song).put("addedAt", it.addedAtMs) })
+        val tmp = File(app.filesDir, "downloads.json.tmp")
+        tmp.writeText(a.toString())
+        tmp.renameTo(metaFile)
+    }
+
+    private fun readMeta(): Map<String, DownloadedSong> = runCatching {
+        if (!metaFile.exists()) return@runCatching emptyMap()
+        val a = org.json.JSONArray(metaFile.readText())
+        (0 until a.length()).mapNotNull { i ->
+            val o = a.optJSONObject(i) ?: return@mapNotNull null
+            runCatching { LibraryStore.songFrom(o) }.getOrNull()?.let { it.videoId to DownloadedSong(it, o.optLong("addedAt")) }
+        }.toMap()
+    }.getOrDefault(emptyMap())
 
     private suspend fun fetch(id: String) {
         if (_states.value[id] != DownloadState.Queued) return
@@ -114,6 +177,12 @@ class DownloadStore(private val app: WaveApp) {
         }
         if (ok) {
             _states.update { it + (id to DownloadState.Done(File(dir, id).length())) }
+            // Measured once while online, so the song is normalized when it plays offline.
+            runCatching { app.loudness.get(id) }
+            // Lyrics too, so a downloaded song has them offline.
+            _songs.value[id]?.song?.let { song ->
+                runCatching { app.lyrics.lyricsFor(id, song.title, song.artist, song.durationSec * 1000L) }
+            }
         } else {
             Log.w(TAG, "Gave up on downloading $id")
             part.delete()
@@ -189,16 +258,37 @@ class Preloader(private val app: WaveApp) {
         queueJob = scope.launch {
             // Let the song that's starting have the network first.
             delay(2_500)
-            ids.forEach { warm(it) }
+            ids.forEach {
+                queueWarming = it
+                try { warm(it) } finally { queueWarming = null }
+            }
         }
     }
 
+    /** What each job is fetching into the cache right now. */
+    @Volatile private var queueWarming: String? = null
+    @Volatile private var searchWarming: String? = null
+
     fun preloadSearch(id: String) {
+        if (searchWarming == id && searchJob?.isActive == true) return
         searchJob?.cancel()
         searchJob = scope.launch {
             delay(400)
-            warm(id)
+            searchWarming = id
+            try { warm(id) } finally { if (searchWarming == id) searchWarming = null }
         }
+    }
+
+    /**
+     * [id] is about to play: stop writing it into the cache here, so the player can take over.
+     * The bytes fetched so far stay cached and play straight away, and the stream URL (already
+     * extracted, or still being extracted) is shared with the player, so nothing restarts. A
+     * write left running would hold the cache's lock on those bytes and make the player stream
+     * them again from the network.
+     */
+    fun handOff(id: String) {
+        if (searchWarming == id) searchJob?.cancel()
+        if (queueWarming == id) queueJob?.cancel()
     }
 
     private suspend fun warm(id: String) {

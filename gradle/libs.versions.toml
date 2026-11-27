@@ -13,6 +13,7 @@ desugar = "2.1.4"
 haze = "2.1.0"
 lucide = "2.2.1"
 palette = "1.0.0"
+graphicsShapes = "1.0.1"
 # YouTube changes often. If extraction fails, bump this to the latest release:
 # https://github.com/TeamNewPipe/NewPipeExtractor/releases
 newpipeExtractor = "v0.27.1"
@@ -43,6 +44,7 @@ newpipe-extractor = { group = "com.github.TeamNewPipe", name = "NewPipeExtractor
 haze = { group = "dev.chrisbanes.haze", name = "haze", version.ref = "haze" }
 haze-blur = { group = "dev.chrisbanes.haze", name = "haze-blur", version.ref = "haze" }
 lucide-icons = { group = "com.composables", name = "icons-lucide-android", version.ref = "lucide" }
+androidx-graphics-shapes = { group = "androidx.graphics", name = "graphics-shapes", version.ref = "graphicsShapes" }
 androidx-palette = { group = "androidx.palette", name = "palette-ktx", version.ref = "palette" }
 desugar-jdk-libs-nio = { group = "com.android.tools", name = "desugar_jdk_libs_nio", version.ref = "desugar" }
 

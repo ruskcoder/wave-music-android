@@ -5,6 +5,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
@@ -77,6 +78,10 @@ import dev.wave.music.R
 import dev.wave.music.WaveApp
 import dev.wave.music.data.LyricLine
 import dev.wave.music.data.LyricsResult
+import dev.wave.music.data.LyricsEdit
+import dev.wave.music.data.Romanizer
+import dev.wave.music.data.lines
+import androidx.compose.runtime.collectAsState
 import dev.wave.music.ui.UiState
 import dev.wave.music.ui.components.TrimLetterbox
 import kotlinx.coroutines.flow.first
@@ -105,8 +110,6 @@ private val HeaderArtistStyle = TextStyle(
 /** How far ahead of the playhead a line lights up, so it doesn't feel late. */
 private const val LeadMs = 250L
 
-/** After the user scrolls the lyrics, auto-follow pauses for this long. */
-private const val ManualScrollHoldMs = 3_000L
 
 /**
  * Synced lyrics over the player's blurred backdrop. Header with the art left-aligned, the lines
@@ -136,6 +139,23 @@ internal fun LyricsPage(
     // Fetch when the page opens, and again when the song changes. Waits briefly for the
     // duration so the lookup can match on it.
     var result by remember(ui.currentId) { mutableStateOf<LyricsResult?>(null) }
+    // The user's changes for this song: lyrics they picked or edited, an offset, romanizing.
+    val editStore = remember { (context.applicationContext as WaveApp).lyricsEdits }
+    val edits by editStore.edits.collectAsState()
+    val edit = ui.currentId?.let { edits[it] } ?: LyricsEdit()
+    val shown = edit.override ?: result
+    val isSynced = shown is LyricsResult.Synced
+    LaunchedEffect(ui.currentId, shown) { editStore.shown.value = ui.currentId?.let { it to shown } }
+    val romanizeMode by editStore.romanizeMode.collectAsState()
+    val romanizeOn = romanizeMode != dev.wave.music.data.RomanizeMode.Off
+    val romanizeOnly = romanizeMode == dev.wave.music.data.RomanizeMode.Only
+    val romanized by androidx.compose.runtime.produceState<List<String?>?>(null, shown, romanizeOn) {
+        value = if (romanizeOn && shown != null) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { shown.lines.map { Romanizer.romanize(it.text) } }
+        } else {
+            null
+        }
+    }
     val currentUi by androidx.compose.runtime.rememberUpdatedState(ui)
     LaunchedEffect(ui.currentId) {
         val id = ui.currentId ?: return@LaunchedEffect
@@ -151,9 +171,9 @@ internal fun LyricsPage(
         scope.launch {
             if (dragOffset.value > closeThresholdPx || velocity > 1_800f) {
                 onClose()
-                dragOffset.animateTo(dragOffset.value + closeThresholdPx, tween(200))
+                dragOffset.animateTo(dragOffset.value + closeThresholdPx, dev.wave.music.ui.components.WaveMotion.sheet())
             } else {
-                dragOffset.animateTo(0f)
+                dragOffset.animateTo(0f, dev.wave.music.ui.components.WaveMotion.sheet())
             }
         }
     }
@@ -166,11 +186,12 @@ internal fun LyricsPage(
         scope.launch { dragOffset.snapTo((dragOffset.value + delta).coerceAtLeast(0f)) }
     }
 
-    var lastUserScrollAt by remember { mutableLongStateOf(0L) }
+    // Synced lyrics stop following the song once the user scrolls them, until they tap Resync
+    // (or a line). A new song follows again.
+    var following by remember(ui.currentId) { mutableStateOf(true) }
     val listConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput) lastUserScrollAt = System.currentTimeMillis()
                 // Dragging back up while the page is pulled down: undo the pull first.
                 if (available.y < 0 && dragOffset.value > 0f) {
                     val used = maxOf(available.y, -dragOffset.value)
@@ -181,6 +202,7 @@ internal fun LyricsPage(
             }
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && consumed.y != 0f) following = false
                 // The list is at the top and the finger keeps going down: pull the page.
                 if (available.y > 0 && source == NestedScrollSource.UserInput) {
                     dragBy(available.y)
@@ -234,7 +256,7 @@ internal fun LyricsPage(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-                when (val r = result) {
+                when (val r = shown) {
                     null -> CircularWavyProgressIndicator(
                         color = Foreground,
                         modifier = Modifier.size(44.dp).align(Alignment.Center),
@@ -249,16 +271,24 @@ internal fun LyricsPage(
 
                     is LyricsResult.Synced -> SyncedLyrics(
                         lines = r.lines,
-                        positionMs = state.sliderPosition ?: state.position,
+                        romanized = romanized,
+                        romanizedOnly = romanizeOnly,
+                        // A positive offset lights each line up that much sooner.
+                        positionMs = (state.sliderPosition ?: state.position) + edit.offsetMs,
                         topPadding = viewport * 0.12f,
                         bottomPadding = viewport * 0.45f,
-                        canAutoScroll = { System.currentTimeMillis() - lastUserScrollAt > ManualScrollHoldMs },
-                        onLineClick = { line -> line.timeMs?.let(onSeekTo) },
+                        following = following,
+                        onLineClick = { line ->
+                            line.timeMs?.let { onSeekTo((it - edit.offsetMs).coerceAtLeast(0)) }
+                            following = true
+                        },
                         modifier = Modifier.nestedScroll(listConnection),
                     )
 
                     is LyricsResult.Plain -> PlainLyrics(
                         lines = r.lines,
+                        romanized = romanized,
+                        romanizedOnly = romanizeOnly,
                         modifier = Modifier.nestedScroll(listConnection),
                     )
                 }
@@ -294,12 +324,23 @@ internal fun LyricsPage(
                     )
                 }
                 Spacer(Modifier.height(4.dp))
-                V8PlayButton(
-                    isLoading = state.isLoading,
-                    isEnded = state.isEnded,
-                    isPlaying = state.isPlaying,
-                    onClick = actions.onPlayPauseClick,
-                )
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    V8PlayButton(
+                        isLoading = state.isLoading,
+                        isEnded = state.isEnded,
+                        isPlaying = state.isPlaying,
+                        onClick = actions.onPlayPauseClick,
+                    )
+                    // Scrolled away from the sung line: back to following the song.
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !following && isSynced,
+                        enter = androidx.compose.animation.fadeIn(),
+                        exit = androidx.compose.animation.fadeOut(),
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    ) {
+                        FooterPill(icon = dev.wave.music.ui.components.Icons.Refresh, label = "Resync", onClick = { following = true })
+                    }
+                }
             }
         }
     }
@@ -372,10 +413,12 @@ private fun LyricsHeader(
 @Composable
 private fun SyncedLyrics(
     lines: List<LyricLine>,
+    romanized: List<String?>?,
+    romanizedOnly: Boolean,
     positionMs: Long,
     topPadding: androidx.compose.ui.unit.Dp,
     bottomPadding: androidx.compose.ui.unit.Dp,
-    canAutoScroll: () -> Boolean,
+    following: Boolean,
     onLineClick: (LyricLine) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -384,13 +427,29 @@ private fun SyncedLyrics(
 
     // Follow the active line: it sits just under the top padding, a little below the header.
     var first by remember { mutableStateOf(true) }
-    LaunchedEffect(activeIndex) {
-        val target = activeIndex.coerceAtLeast(0)
+    // A tapped line stands in for the playing one until the seek shows up in the position (the
+    // active line moves off what it was at the tap). Paused, the position can lag the seek, and
+    // following the stale line would scroll straight back to it. The tick makes a second tap on
+    // the same line count again.
+    data class Tap(val index: Int, val activeAtTap: Int, val tick: Int)
+    var tap by remember { mutableStateOf<Tap?>(null) }
+    tap?.let { if (activeIndex != it.activeAtTap) tap = null }
+    val target = (tap?.index ?: activeIndex).coerceAtLeast(0)
+    suspend fun glideTo(index: Int) {
+        val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+        if (item != null) {
+            // A long, eased glide to the line rather than the default quick spring.
+            listState.animateScrollBy(item.offset.toFloat(), tween(LyricGlideMs, easing = LyricEase))
+        } else {
+            listState.animateScrollToItem(index)
+        }
+    }
+    LaunchedEffect(target, following, tap?.tick) {
         if (first) {
             listState.scrollToItem(target)
             first = false
-        } else if (canAutoScroll()) {
-            listState.animateScrollToItem(target)
+        } else if (following) {
+            glideTo(target)
         }
     }
 
@@ -403,32 +462,40 @@ private fun SyncedLyrics(
             .fadingEdges(),
     ) {
         itemsIndexed(lines, key = { i, _ -> i }) { index, line ->
+            val roman = romanized?.getOrNull(index)
             LyricLineText(
-                text = line.text.ifBlank { "♪" },
-                active = index == activeIndex,
-                onClick = { onLineClick(line) },
+                // Only: the romanized line takes the original's place (lines already in Latin
+                // letters have none, so they stay as they are).
+                text = (if (romanizedOnly && roman != null) roman else line.text).ifBlank { "♪" },
+                romanized = roman.takeUnless { romanizedOnly },
+                active = index == (tap?.index ?: activeIndex),
+                onClick = {
+                    tap = Tap(index, activeIndex, (tap?.tick ?: 0) + 1)
+                    onLineClick(line)
+                },
             )
         }
     }
 }
 
+/** Line changes: the scroll, the highlight and the size all move together on this curve. */
+private const val LyricGlideMs = 700
+private val LyricEase = androidx.compose.animation.core.CubicBezierEasing(0.33f, 0f, 0.15f, 1f)
+
 @Composable
-private fun LyricLineText(text: String, active: Boolean, onClick: () -> Unit) {
+private fun LyricLineText(text: String, romanized: String?, active: Boolean, onClick: () -> Unit) {
     val color by animateColorAsState(
         targetValue = if (active) Foreground else Foreground.copy(alpha = 0.42f),
-        animationSpec = tween(300),
+        animationSpec = tween(LyricGlideMs, easing = LyricEase),
         label = "lyricColor",
     )
     val scale by animateFloatAsState(
         targetValue = if (active) 1f else 0.9f,
-        animationSpec = tween(300),
+        animationSpec = tween(LyricGlideMs, easing = LyricEase),
         label = "lyricScale",
     )
-    Text(
-        text,
-        style = LyricStyle,
-        color = color,
-        modifier = Modifier
+    Column(
+        Modifier
             .fillMaxWidth()
             .graphicsLayer {
                 scaleX = scale
@@ -440,11 +507,15 @@ private fun LyricLineText(text: String, active: Boolean, onClick: () -> Unit) {
                 indication = null,
                 onClick = onClick,
             ),
-    )
+    ) {
+        Text(text, style = LyricStyle, color = color)
+        // The romanized line under the original, the same size, a touch dimmer.
+        if (romanized != null) Text(romanized, style = LyricStyle, color = color.copy(alpha = color.alpha * 0.8f), modifier = Modifier.padding(top = 2.dp))
+    }
 }
 
 @Composable
-private fun PlainLyrics(lines: List<LyricLine>, modifier: Modifier = Modifier) {
+private fun PlainLyrics(lines: List<LyricLine>, romanized: List<String?>?, romanizedOnly: Boolean, modifier: Modifier = Modifier) {
     LazyColumn(
         contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 48.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -452,12 +523,17 @@ private fun PlainLyrics(lines: List<LyricLine>, modifier: Modifier = Modifier) {
             .fillMaxSize()
             .fadingEdges(),
     ) {
-        itemsIndexed(lines, key = { i, _ -> i }) { _, line ->
-            Text(
-                line.text,
-                style = LyricStyle.copy(fontSize = 22.sp, lineHeight = 29.sp),
-                color = Foreground.copy(alpha = 0.85f),
-            )
+        itemsIndexed(lines, key = { i, _ -> i }) { i, line ->
+            val roman = romanized?.getOrNull(i)
+            val style = LyricStyle.copy(fontSize = 22.sp, lineHeight = 29.sp)
+            Column {
+                Text(
+                    if (romanizedOnly && roman != null) roman else line.text,
+                    style = style,
+                    color = Foreground.copy(alpha = 0.85f),
+                )
+                if (!romanizedOnly && roman != null) Text(roman, style = style, color = Foreground.copy(alpha = 0.62f), modifier = Modifier.padding(top = 2.dp))
+            }
         }
     }
 }
