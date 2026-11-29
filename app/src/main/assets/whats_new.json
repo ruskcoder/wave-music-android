@@ -1,5 +1,36 @@
 [
   {
+    "version": "0.4.0",
+    "date": "2026-11-29",
+    "changes": {
+      "Lyrics": [
+        "Word-synced lyrics light up word by word as they're sung",
+        "Sync turns plain lyrics into synced ones by listening to the song on your phone",
+        "Offset can detect the right timing automatically, with how sure it is, to apply or try again",
+        "Auto detect and Sync use an optional speech model, downloaded only when you turn it on in Options",
+        "With \"prefer synced\" on, every provider is asked and the best-timed lyrics win",
+        "Lyrics start loading as soon as a song plays, so the lyrics page shows them at once",
+        "Romanized lines are easier to tell apart from the original"
+      ],
+      "Player": [
+        "The skip buttons throw the artwork card off like a swipe, with a new sliding icon",
+        "Previous only flips the card when it goes back a song, not when it restarts one",
+        "The mini player follows your finger and changes song with a lighter flick",
+        "Changing song from the mini player crossfades smoothly instead of jumping"
+      ],
+      "Library": [
+        "Adding or removing songs in a YouTube Music playlist shows straight away",
+        "No more sample playlists: the library starts empty, and the old ones are cleared out"
+      ],
+      "Discord": [
+        "Album art shows in your Discord status without setting an application ID"
+      ],
+      "Wave": [
+        "Wave has a new package name, so it installs as a separate app: back up from the old one and restore here to bring everything over"
+      ]
+    }
+  },
+  {
     "version": "0.3.0",
     "date": "2026-11-25",
     "changes": {

@@ -74,7 +74,7 @@ From the command line: `./gradlew installDebug`.
 ## Code map
 
 ```
-app/src/main/java/dev/wave/music/
+app/src/main/java/com/ruskcoder/wavemusic/
 ├── WaveApp.kt        shared OkHttp client, audio cache, the app-wide player
 ├── data/             stream resolving, InnerTube client, library, likes, history,
 │                     lyrics and lyric edits, downloads, backup, settings
