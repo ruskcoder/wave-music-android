@@ -54,9 +54,41 @@ class StreamResolver(context: Context) {
     private val inFlight = ConcurrentHashMap<String, Deferred<ResolvedStream>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val http by lazy { (context.applicationContext as com.ruskcoder.wavemusic.WaveApp).okHttp }
+    /**
+     * The shared client (same connection pool) with a cap on each whole player request, so a
+     * stalled connection fails over to the next client in seconds instead of hanging.
+     */
+    private val http by lazy {
+        (context.applicationContext as com.ruskcoder.wavemusic.WaveApp).okHttp.newBuilder()
+            .callTimeout(PLAYER_CALL_TIMEOUT_S, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
 
     private val app by lazy { context.applicationContext as com.ruskcoder.wavemusic.WaveApp }
+
+    init {
+        // Every resolved song (including each preloaded one) is stored here, and the file was
+        // never trimmed: it grew without end, and each store rewrote all of it. Drop expired URLs
+        // whose audio isn't fully cached (those are what offline playback still needs), and cap
+        // the rest to the newest.
+        scope.async { prune() }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun prune() = runCatching {
+        val now = System.currentTimeMillis()
+        val entries = prefs.all.mapNotNull { (k, v) -> (v as? String)?.let(::decode)?.let { k to it } }
+        val keep = entries.filter { (_, s) -> s.expiresAtMs > now || isFullyCached(s.videoId, s.itag) }
+            .sortedByDescending { (_, s) -> s.expiresAtMs }
+            .take(MAX_STORED)
+            .map { it.first }
+            .toSet()
+        val drop = prefs.all.keys - keep
+        if (drop.isNotEmpty()) {
+            prefs.edit().apply { drop.forEach(::remove) }.apply()
+            android.util.Log.i(TAG, "Pruned ${drop.size} stored stream URLs, kept ${keep.size}")
+        }
+    }
 
     suspend fun resolve(videoId: String, lowData: Boolean, useCache: Boolean, preferFallback: Boolean = false): ResolvedStream =
         withContext(Dispatchers.IO) {
@@ -123,7 +155,7 @@ class StreamResolver(context: Context) {
             try {
                 return extractOnce(videoId, lowData, key, preferFallback)
             } catch (e: Exception) {
-                if (attempt >= NETWORK_RETRY_DELAYS_MS.size || !isNetworkFailure(e)) throw e
+                if (attempt >= NETWORK_RETRY_DELAYS_MS.size || !isNetworkNotReady(e)) throw e
                 android.util.Log.w(TAG, "Network not ready for $videoId, retrying in ${NETWORK_RETRY_DELAYS_MS[attempt]} ms")
                 kotlinx.coroutines.delay(NETWORK_RETRY_DELAYS_MS[attempt++])
             }
@@ -133,30 +165,42 @@ class StreamResolver(context: Context) {
     private fun isNetworkFailure(e: Throwable): Boolean =
         generateSequence(e) { it.cause }.take(8).any {
             it is java.net.UnknownHostException || it is java.net.ConnectException ||
-                it is java.net.SocketTimeoutException || it is java.net.NoRouteToHostException
+                it is java.net.SocketTimeoutException || it is java.net.NoRouteToHostException ||
+                it is java.io.InterruptedIOException
+        }
+
+    /**
+     * Only "the network isn't up yet" is worth another full round: a timeout means the network
+     * is up but slow, and retrying every client again would just multiply the wait.
+     */
+    private fun isNetworkNotReady(e: Throwable): Boolean =
+        generateSequence(e) { it.cause }.take(8).any {
+            it is java.net.UnknownHostException || it is java.net.ConnectException || it is java.net.NoRouteToHostException
         }
 
     private fun extractOnce(videoId: String, lowData: Boolean, key: String, preferFallback: Boolean): ResolvedStream {
         val start = SystemClock.elapsedRealtime()
-        if (preferFallback) {
-            for (client in DIRECT_CLIENTS) {
-                runCatching { direct(videoId, lowData, start, client) }.onSuccess { store(key, it); return it }
-            }
+        // The VR app's player API first: one request, plain URLs, no player JS to download or
+        // run, so it's both the fastest and the lightest on the CPU. NewPipe next (it handles
+        // some videos VR refuses), then YouTube Kids for made-for-kids songs. When this song's
+        // last URL broke mid-song ([preferFallback]), the other extractors go first.
+        val order: List<Pair<String, () -> ResolvedStream>> = buildList {
+            val vr = "ANDROID_VR" to { direct(videoId, lowData, start, VR) }
+            val newPipe = "NewPipe" to { extract(videoId, lowData, start) }
+            val kids = "ANDROID_KIDS" to { direct(videoId, lowData, start, KIDS) }
+            if (preferFallback) addAll(listOf(newPipe, kids, vr)) else addAll(listOf(vr, newPipe, kids))
         }
-        // NewPipe first; some videos fail there (or have no plain audio), so ask the player
-        // API directly as the VR app does, whose URLs need no signature work. Made-for-kids
-        // songs are refused to both, so last ask as the YouTube Kids app.
-        val primary = runCatching { extract(videoId, lowData, start) }
-        primary.exceptionOrNull()?.let { android.util.Log.w(TAG, "NewPipe failed for $videoId: $it") }
-        val resolved = primary.getOrNull()
-            ?: DIRECT_CLIENTS.firstNotNullOfOrNull { client ->
-                runCatching { direct(videoId, lowData, start, client) }
-                    .onFailure { android.util.Log.w(TAG, "${client.name} failed for $videoId: ${it.message}") }
-                    .getOrNull()
-            }
-            ?: throw primary.exceptionOrNull()!!
-        store(key, resolved)
-        return resolved
+        var first: Throwable? = null
+        for ((name, attempt) in order) {
+            val result = runCatching(attempt)
+            result.getOrNull()?.let { store(key, it); return it }
+            val e = result.exceptionOrNull()!!
+            android.util.Log.w(TAG, "$name failed for $videoId after ${SystemClock.elapsedRealtime() - start} ms: $e")
+            if (first == null) first = e
+            // Every client failing on the network means retrying the next one is pointless.
+            if (isNetworkFailure(e) && SystemClock.elapsedRealtime() - start > EXTRACTION_BUDGET_MS) break
+        }
+        throw first!!
     }
 
     /**
@@ -354,8 +398,14 @@ class StreamResolver(context: Context) {
         const val MIN_REMAINING_MS = 10 * 60 * 1000L
         const val DEFAULT_TTL_MS = 5 * 60 * 60 * 1000L
         const val TAG = "WaveStreams"
+        /** Most stream URLs kept on disk. */
+        const val MAX_STORED = 400
         /** Waits before each retry when the network isn't reachable yet (about 4.5 s in all). */
         val NETWORK_RETRY_DELAYS_MS = longArrayOf(1_000, 1_500, 2_000)
+        /** Cap on one player API request (connect, send, and read the whole answer). */
+        const val PLAYER_CALL_TIMEOUT_S = 10L
+        /** Past this, a network failure stops trying further clients. */
+        const val EXTRACTION_BUDGET_MS = 20_000L
 
         val VR = DirectClient(
             name = "ANDROID_VR",

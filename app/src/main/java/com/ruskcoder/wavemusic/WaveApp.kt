@@ -61,6 +61,8 @@ class WaveApp : Application(), coil.ImageLoaderFactory {
         com.ruskcoder.wavemusic.data.innertube.YouTubeMusic(
             client = okHttp,
             cookie = { account.cookie },
+            authUser = { account.authUser },
+            pageId = { account.pageId },
             cache = com.ruskcoder.wavemusic.data.innertube.ResponseCache(File(filesDir, "ytm-pages")),
             online = { com.ruskcoder.wavemusic.data.isOnline(this) },
         )
@@ -108,7 +110,9 @@ class WaveApp : Application(), coil.ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
-        NewPipe.init(NewPipeDownloader(okHttp))
+        // Each extraction request capped, so a stalled connection can't hold a song's start
+        // for minutes (the read timeout alone restarts on every byte that trickles in).
+        NewPipe.init(NewPipeDownloader(okHttp.newBuilder().callTimeout(15, TimeUnit.SECONDS).build()))
         if (settings.state.value.prewarm) prewarm()
     }
 

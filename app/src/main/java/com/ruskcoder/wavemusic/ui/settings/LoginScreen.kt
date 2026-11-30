@@ -69,15 +69,22 @@ fun LoginScreen(contentPadding: PaddingValues) {
                             val cookie = CookieManager.getInstance().getCookie(YouTubeMusic.ORIGIN) ?: return
                             if (YouTubeMusic.sapisid(cookie) == null) return
                             done = true
-                            wave.account.signIn(cookie)
-                            app.scope.launch {
-                                val info = runCatching { wave.ytm.account() }.getOrNull()
-                                wave.account.setInfo(info)
-                                app.library.refreshAccount()
-                                wave.likes.refresh()
-                                app.toast(info?.name?.let { "Signed in as $it" } ?: "Signed in")
+                            if (view == null) {
+                                finishSignIn(app, wave, cookie, null, null)
+                                return
                             }
-                            app.navigator.pop()
+                            // The page knows which signed-in account and channel it's showing (a
+                            // second Google account, or a brand channel): requests must say the same.
+                            view.evaluateJavascript(SESSION_JS) { raw ->
+                                val session = runCatching {
+                                    org.json.JSONObject(org.json.JSONTokener(raw).nextValue() as String)
+                                }.getOrNull()
+                                fun field(name: String) = session?.optString(name)?.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
+                                // Read again: the page may have set more cookies while it loaded.
+                                val latest = CookieManager.getInstance().getCookie(YouTubeMusic.ORIGIN)
+                                    ?.takeIf { YouTubeMusic.sapisid(it) != null } ?: cookie
+                                finishSignIn(app, wave, latest, field("index"), field("delegated"))
+                            }
                         }
                     }
                     loadUrl(LOGIN_URL)
@@ -93,4 +100,36 @@ fun LoginScreen(contentPadding: PaddingValues) {
             }
         }
     }
+}
+
+/** The account index and brand-account ID the music.youtube.com page is using, as JSON. */
+private const val SESSION_JS =
+    "(function(){try{var g=function(k){return (window.ytcfg&&ytcfg.get)?ytcfg.get(k):null;};" +
+        "return JSON.stringify({index:String(g('SESSION_INDEX')),delegated:String(g('DELEGATED_SESSION_ID'))});}" +
+        "catch(e){return '{}';}})()"
+
+private fun finishSignIn(
+    app: com.ruskcoder.wavemusic.ui.nav.AppController,
+    wave: WaveApp,
+    cookie: String,
+    authUser: String?,
+    pageId: String?,
+) {
+    wave.account.signIn(cookie, authUser, pageId)
+    app.scope.launch {
+        val info = runCatching { wave.ytm.account() }
+        info.exceptionOrNull()?.let { android.util.Log.w("WaveLogin", "Account check after sign-in failed", it) }
+        wave.account.setInfo(info.getOrNull())
+        app.library.refreshAccount()
+        wave.likes.refresh()
+        val name = info.getOrNull()?.name
+        app.toast(
+            when {
+                name != null -> "Signed in as $name"
+                info.isFailure -> "Signed in, but YouTube Music didn't accept it. Try signing out and in again."
+                else -> "Signed in"
+            },
+        )
+    }
+    app.navigator.pop()
 }

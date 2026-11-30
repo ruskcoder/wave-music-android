@@ -28,6 +28,23 @@ data class SavedQueue(
 class QueueStore(context: Context) {
     private val prefs = context.getSharedPreferences("queue", Context.MODE_PRIVATE)
 
+    /**
+     * The position lives in its own file: SharedPreferences rewrites a whole file on every save,
+     * and saving every few seconds into the file holding a long queue's JSON meant rewriting
+     * hundreds of KB each time (which Android also waits on, on the main thread, at times).
+     */
+    private val positionPrefs = context.getSharedPreferences("queue_position", Context.MODE_PRIVATE).also { pos ->
+        // Carry over a position saved before the split.
+        if (!pos.contains(KEY_POS_ID) && prefs.contains(KEY_POS_ID)) {
+            pos.edit()
+                .putString(KEY_POS_ID, prefs.getString(KEY_POS_ID, null))
+                .putLong(KEY_POS, prefs.getLong(KEY_POS, 0))
+                .putLong(KEY_DUR, prefs.getLong(KEY_DUR, 0))
+                .apply()
+            prefs.edit().remove(KEY_POS_ID).remove(KEY_POS).remove(KEY_DUR).apply()
+        }
+    }
+
     fun saveQueue(
         songs: List<Song>,
         index: Int,
@@ -50,7 +67,7 @@ class QueueStore(context: Context) {
     }
 
     fun savePosition(videoId: String, positionMs: Long, durationMs: Long) {
-        prefs.edit()
+        positionPrefs.edit()
             .putString(KEY_POS_ID, videoId)
             .putLong(KEY_POS, positionMs.coerceAtLeast(0))
             .putLong(KEY_DUR, durationMs.coerceAtLeast(0))
@@ -62,7 +79,7 @@ class QueueStore(context: Context) {
         val songs = songsFrom(root.getJSONArray("songs"))
         val index = root.optInt("index", -1)
         if (index !in songs.indices) return null
-        val samePos = prefs.getString(KEY_POS_ID, null) == songs[index].videoId
+        val samePos = positionPrefs.getString(KEY_POS_ID, null) == songs[index].videoId
         SavedQueue(
             songs = songs,
             index = index,
@@ -71,13 +88,14 @@ class QueueStore(context: Context) {
             shuffled = root.optBoolean("shuffled"),
             loop = root.optString("loop").ifBlank { null },
             radioContinuation = root.optString("radio").takeIf { root.has("radio") && !root.isNull("radio") && it.isNotBlank() },
-            positionMs = if (samePos) prefs.getLong(KEY_POS, 0) else 0,
-            durationMs = if (samePos) prefs.getLong(KEY_DUR, 0) else 0,
+            positionMs = if (samePos) positionPrefs.getLong(KEY_POS, 0) else 0,
+            durationMs = if (samePos) positionPrefs.getLong(KEY_DUR, 0) else 0,
         )
     }.getOrNull()
 
     fun clear() {
         prefs.edit().clear().apply()
+        positionPrefs.edit().clear().apply()
     }
 
     private fun songsJson(songs: List<Song>) = JSONArray(songs.map(LibraryStore::songJson))

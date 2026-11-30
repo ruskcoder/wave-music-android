@@ -23,8 +23,20 @@ class AccountStore(context: Context) {
 
     val signedIn: Boolean get() = cookie?.let(YouTubeMusic::sapisid) != null
 
-    fun signIn(cookie: String) {
-        prefs.edit().putString(K_COOKIE, cookie).apply()
+    /**
+     * Which signed-in Google account in the cookie the session is for (`X-Goog-AuthUser`), and
+     * the brand account's ID when the YouTube channel belongs to one. Without these, requests for
+     * a second account or a brand channel read the wrong (often empty) library or are refused.
+     */
+    val authUser: String? get() = prefs.getString(K_AUTH_USER, null)
+    val pageId: String? get() = prefs.getString(K_PAGE_ID, null)
+
+    fun signIn(cookie: String, authUser: String? = null, pageId: String? = null) {
+        prefs.edit()
+            .putString(K_COOKIE, cookie)
+            .putString(K_AUTH_USER, authUser)
+            .putString(K_PAGE_ID, pageId)
+            .apply()
     }
 
     fun setInfo(info: AccountInfo?) {
@@ -54,5 +66,7 @@ class AccountStore(context: Context) {
         const val K_NAME = "name"
         const val K_EMAIL = "email"
         const val K_PHOTO = "photo"
+        const val K_AUTH_USER = "auth_user"
+        const val K_PAGE_ID = "page_id"
     }
 }

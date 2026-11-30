@@ -23,6 +23,10 @@ import java.util.Locale
 class YouTubeMusic(
     private val client: OkHttpClient,
     private val cookie: () -> String?,
+    /** `X-Goog-AuthUser`: which account in the cookie is meant (0 is the first). */
+    private val authUser: () -> String? = { null },
+    /** The brand account the YouTube channel belongs to, if it does. */
+    private val pageId: () -> String? = { null },
     /** Saved page responses, for opening pages offline. */
     private val cache: ResponseCache? = null,
     /** Whether the phone has a connection; when it doesn't, saved pages are used straight away. */
@@ -75,20 +79,52 @@ class YouTubeMusic(
     private suspend fun post(endpoint: String, body: JSONObject = JSONObject()): JSONObject = withContext(Dispatchers.IO) {
         // Requests that only reach the server (search, radio, player) have no saved copy.
         if (coroutineContext[SavedOnly.Key] != null) throw NotSaved()
+        val c = cookie()?.takeIf { sapisid(it) != null }
+        val public = isPublic(endpoint, body)
+        // Google turned this sign-in down a moment ago: public pages go without it for now.
+        val skipAuth = public && System.currentTimeMillis() < authRejectedUntil
+        if (c == null || skipAuth) return@withContext send(endpoint, body, null)
+        try {
+            send(endpoint, body, c)
+        } catch (e: AuthRejected) {
+            if (!public) throw e
+            // A refused sign-in shouldn't leave search and Home empty too.
+            android.util.Log.w(TAG, "Signed-in $endpoint refused (${e.code}); loading it signed out")
+            authRejectedUntil = System.currentTimeMillis() + AUTH_RETRY_AFTER_MS
+            send(endpoint, body, null)
+        }
+    }
+
+    @Volatile private var authRejectedUntil = 0L
+
+    private class AuthRejected(val code: Int) :
+        Exception("YouTube Music didn't accept your sign-in (HTTP $code). Try signing out and in again.")
+
+    /** Requests that work without an account (and mean the same thing signed out). */
+    private fun isPublic(endpoint: String, body: JSONObject): Boolean = when (endpoint) {
+        "search", "music/get_search_suggestions", "next" -> true
+        "browse" -> {
+            val id = body.optString("browseId")
+            !(id.startsWith("FEmusic_li") || id.startsWith("FEmusic_history") || id == "VLLM")
+        }
+        else -> false
+    }
+
+    private fun send(endpoint: String, original: JSONObject, cookie: String?): JSONObject {
         // A copy, so the caller's body (also the cache key) isn't changed by the context added here.
-        @Suppress("NAME_SHADOWING")
-        val body = JSONObject(body.toString())
-        body.put(
-            "context",
-            JSONObject().put(
-                "client",
-                JSONObject()
-                    .put("clientName", "WEB_REMIX")
-                    .put("clientVersion", CLIENT_VERSION)
-                    .put("hl", Locale.getDefault().language.ifBlank { "en" })
-                    .put("gl", Locale.getDefault().country.ifBlank { "US" }),
-            ),
+        val body = JSONObject(original.toString())
+        val context = JSONObject().put(
+            "client",
+            JSONObject()
+                .put("clientName", "WEB_REMIX")
+                .put("clientVersion", CLIENT_VERSION)
+                .put("hl", Locale.getDefault().language.ifBlank { "en" })
+                .put("gl", Locale.getDefault().country.ifBlank { "US" }),
         )
+        // A brand-account channel: act as it, the way the website does.
+        val brand = if (cookie != null) pageId()?.takeIf { it.isNotBlank() } else null
+        if (brand != null) context.put("user", JSONObject().put("onBehalfOfUser", brand))
+        body.put("context", context)
         val builder = Request.Builder()
             .url("$BASE/$endpoint?prettyPrint=false")
             .post(body.toString().toRequestBody(json))
@@ -99,12 +135,16 @@ class YouTubeMusic(
             .header("X-Origin", ORIGIN)
             .header("X-YouTube-Client-Name", "67")
             .header("X-YouTube-Client-Version", CLIENT_VERSION)
-        cookie()?.let { c ->
-            builder.header("Cookie", c)
-            sapisidHash(c)?.let { builder.header("Authorization", it).header("X-Goog-AuthUser", "0") }
+        if (cookie != null) {
+            builder.header("Cookie", cookie)
+            sapisidHash(cookie)?.let {
+                builder.header("Authorization", it).header("X-Goog-AuthUser", authUser()?.ifBlank { null } ?: "0")
+            }
+            if (brand != null) builder.header("X-Goog-PageId", brand)
         }
-        client.newCall(builder.build()).execute().use { response ->
+        return client.newCall(builder.build()).execute().use { response ->
             val text = response.body?.string().orEmpty()
+            if (cookie != null && (response.code == 401 || response.code == 403)) throw AuthRejected(response.code)
             if (!response.isSuccessful) error("YouTube Music ${response.code}")
             JSONObject(text)
         }
@@ -353,6 +393,9 @@ class YouTubeMusic(
 
     companion object {
         private const val BASE = "https://music.youtube.com/youtubei/v1"
+        private const val TAG = "WaveYtm"
+        /** After a refused sign-in, public pages skip it for this long before trying it again. */
+        private const val AUTH_RETRY_AFTER_MS = 10 * 60 * 1000L
         const val ORIGIN = "https://music.youtube.com"
         private const val CLIENT_VERSION = "1.20251110.03.00"
         private const val USER_AGENT =

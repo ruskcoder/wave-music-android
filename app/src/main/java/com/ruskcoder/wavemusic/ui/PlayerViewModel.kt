@@ -288,11 +288,33 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 else -> null
             }
         }.distinct().filter { it != queueSongs[queueIndex].videoId }
-        if (ids.isNotEmpty()) wave.preloader.preloadQueue(ids)
+        if (ids.isNotEmpty()) {
+            // Fetching whole upcoming songs competes with the one playing for bandwidth, which on
+            // a slow connection made it stop to buffer. Wait until it has a good lead first.
+            preloadWaitJob?.cancel()
+            preloadWaitJob = viewModelScope.launch {
+                while (isActive) {
+                    val p = player
+                    if (p != null && hasBufferLead(p)) break
+                    delay(1_000)
+                }
+                wave.preloader.preloadQueue(ids)
+            }
+        }
         // Their pictures too (and the song before, for a swipe back): the full player's
         // artwork, the mini player's and the backdrop's, so a song change shows them at once.
         val around = ids.take(2) + listOfNotNull(queueSongs.getOrNull(queueIndex - 1)?.videoId)
         around.forEach { id -> preloadArt(id) }
+    }
+
+    private var preloadWaitJob: Job? = null
+
+    /** The playing song is buffered to its end, or far enough ahead to ride out a slow fetch. */
+    private fun hasBufferLead(p: ExoPlayer): Boolean {
+        val duration = p.duration
+        val buffered = p.bufferedPosition
+        if (duration > 0 && buffered >= duration - 1_000) return true
+        return p.playbackState == Player.STATE_READY && buffered - p.currentPosition >= PRELOAD_LEAD_MS
     }
 
     private val artPreloaded = java.util.Collections.synchronizedSet(HashSet<String>())
@@ -1432,12 +1454,28 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         // A start that never gets going (stuck loading at the very beginning, with no error) is
         // treated like a failed one, so it retries instead of spinning forever.
         stallJob?.cancel()
+        // Only when nothing is arriving: on a slow connection that is still delivering, restarting
+        // would throw away the connection and make the wait longer.
+        val playerStats = stats
         stallJob = viewModelScope.launch {
-            delay(15_000)
-            if (player === p && p.playWhenReady && p.playbackState == Player.STATE_BUFFERING && p.currentPosition < 500) {
-                listener.onPlayerError(
-                    PlaybackException("Stuck loading", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT),
-                )
+            var lastBytes = playerStats.networkBytes.get() + playerStats.cacheBytes.get()
+            var idleMs = 0L
+            while (isActive && player === p) {
+                delay(1_000)
+                val bytes = playerStats.networkBytes.get() + playerStats.cacheBytes.get()
+                idleMs = if (bytes != lastBytes) 0 else idleMs + 1_000
+                lastBytes = bytes
+                val starting = p.playWhenReady && p.playbackState == Player.STATE_BUFFERING && p.currentPosition < 500
+                if (!starting) {
+                    if (p.playbackState == Player.STATE_READY || p.currentPosition >= 500) break
+                    continue
+                }
+                if (idleMs >= STALL_IDLE_MS) {
+                    listener.onPlayerError(
+                        PlaybackException("Stuck loading", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT),
+                    )
+                    break
+                }
             }
         }
         _ui.update { it.copy(hasPlayer = true) }
@@ -1553,6 +1591,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private fun releasePlayer() {
         stallJob?.cancel()
         stallJob = null
+        preloadWaitJob?.cancel()
+        preloadWaitJob = null
         ticker?.cancel()
         ticker = null
         videoJob?.cancel()
@@ -1577,6 +1617,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private companion object {
         const val SLEEP_FADE_MS = 6_000L
+        /** How far ahead the playing song must be buffered before upcoming songs are fetched. */
+        const val PRELOAD_LEAD_MS = 30_000L
+        /** A start with no bytes arriving for this long is retried. */
+        const val STALL_IDLE_MS = 10_000L
     }
 
     override fun onCleared() {
