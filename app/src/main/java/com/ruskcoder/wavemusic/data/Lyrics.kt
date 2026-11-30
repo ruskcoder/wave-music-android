@@ -394,6 +394,8 @@ class LyricsRepository(
         val (title, artist) = cleanQuery(rawTitle, rawArtist)
         val durationSec = durationMs / 1000
 
+        var plainFallback: LyricsResult? = null
+
         // 1. Exact match (LRCLIB allows a couple of seconds of duration slack).
         if (durationSec > 0 && artist.isNotBlank()) {
             val url = BASE.newBuilder()
@@ -402,7 +404,10 @@ class LyricsRepository(
                 .addQueryParameter("artist_name", artist)
                 .addQueryParameter("duration", durationSec.toString())
                 .build()
-            fetchObject(url)?.let { toResult(it) }?.let { return it }
+            val exact = fetchObject(url)?.let { toResult(it) }
+            if (exact is LyricsResult.Synced) return exact
+            // Plain-only exact match: another LRCLIB entry may have synced lyrics, so keep looking.
+            plainFallback = exact
         }
 
         // 2. Search by title and artist, then by title alone; best duration match wins.
@@ -427,9 +432,11 @@ class LyricsRepository(
                     compareByDescending<JSONObject> { !it.optString("syncedLyrics").isNullOrBlank() && it.optString("syncedLyrics") != "null" }
                         .thenBy { abs(it.optDouble("duration", 0.0) - durationSec) },
                 )
-            candidates.firstNotNullOfOrNull { toResult(it) }?.let { return it }
+            val hit = candidates.firstNotNullOfOrNull { toResult(it) }
+            if (hit is LyricsResult.Synced) return hit
+            if (hit != null && plainFallback == null) plainFallback = hit
         }
-        return LyricsResult.NotFound
+        return plainFallback ?: LyricsResult.NotFound
     }
 
     /** Every LRCLIB match for the title and artist, closest in length first. */

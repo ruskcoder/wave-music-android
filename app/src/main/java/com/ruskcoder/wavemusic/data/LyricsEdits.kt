@@ -145,7 +145,7 @@ class LyricsEditStore(context: Context, private val scope: CoroutineScope) {
     }
 
     companion object {
-        const val MAX_OFFSET_MS = 5_000
+        const val MAX_OFFSET_MS = 15_000
 
         /** Lyrics as editable text: LRC lines ("[01:02.34]words") when synced, else plain lines. */
         fun toEditableText(result: LyricsResult): String = when (result) {

@@ -27,8 +27,8 @@ internal object LyricsAligner {
     /** A lyric word, with its time when the lyrics give it one. */
     private class LyricToken(val norm: String, val timeMs: Long?)
 
-    /** Differences further apart than this can't be the offset (it's capped at 5 s). */
-    private const val MAX_SHIFT_MS = 6_500L
+    /** Differences further apart than this can't be the offset (it's capped at 15 s). */
+    private const val MAX_SHIFT_MS = 16_500L
 
     fun normalize(word: String): String =
         word.lowercase().filter { it.isLetterOrDigit() }
@@ -153,7 +153,7 @@ internal object LyricsAligner {
     fun windows(lines: List<LyricLine>, durationMs: Long, lengthMs: Long, count: Int): List<LongRange> {
         val times = lines.filter { it.timeMs != null && normalize(it.text).isNotEmpty() }.map { it.timeMs!! }
         if (times.isEmpty()) return emptyList()
-        val margin = 3_000L
+        val margin = 15_000L
         val candidates = times.map { t ->
             val start = (t - margin).coerceAtLeast(0)
             val end = if (durationMs > 0) (start + lengthMs).coerceAtMost(durationMs) else start + lengthMs
@@ -171,7 +171,7 @@ internal object LyricsAligner {
 
     /** The lyric lines inside [window] (with the margin), as a prompt priming whisper with them. */
     fun prompt(lines: List<LyricLine>, window: LongRange): String? {
-        val text = lines.filter { l -> l.timeMs?.let { it in (window.first - 4_000)..(window.last + 4_000) } == true }
+        val text = lines.filter { l -> l.timeMs?.let { it in (window.first + 11_000)..(window.last - 11_000) } == true }
             .joinToString(" ") { it.text.trim() }
             .take(600)
         return text.ifBlank { null }

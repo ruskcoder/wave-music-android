@@ -233,7 +233,7 @@ fun AppController.showEditLyrics(song: Song, current: LyricsResult?) {
 // ---- Offset ---------------------------------------------------------------------------------------
 
 /**
- * Shifts the lyrics up to 5 s either way, applied as it's moved. Below the control, Auto detect
+ * Shifts the lyrics up to 15 s either way, applied as it's moved. Below the control, Auto detect
  * listens to the song (with the opt-in speech model) and suggests an offset to apply.
  */
 fun AppController.showLyricsOffset(song: Song) {

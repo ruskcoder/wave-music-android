@@ -10,7 +10,9 @@
         "Auto detect and Sync use an optional speech model, downloaded only when you turn it on in Options",
         "With \"prefer synced\" on, every provider is asked and the best-timed lyrics win",
         "Lyrics start loading as soon as a song plays, so the lyrics page shows them at once",
-        "Romanized lines are easier to tell apart from the original"
+        "Romanized lines are easier to tell apart from the original",
+        "Offset now reaches up to 15 seconds, and Auto detect can find lyrics that far off",
+        "If one LRCLIB match is plain, Wave keeps looking for a synced one before settling"
       ],
       "Player": [
         "The skip buttons throw the artwork card off like a swipe, with a new sliding icon",

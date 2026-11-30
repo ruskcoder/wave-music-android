@@ -103,14 +103,14 @@ class AutoOffset(private val app: WaveApp) {
         val estimate = LyricsAligner.estimate(differences)
             ?: return AutoOffsetState.Failed("Couldn't make out enough of the words to match. It works best on songs with clear vocals.")
         if (kotlin.math.abs(estimate.offsetMs) > com.ruskcoder.wavemusic.data.LyricsEditStore.MAX_OFFSET_MS) {
-            return AutoOffsetState.Failed("The lyrics seem to be more than 5 seconds off, which is more than the offset can shift. Try other lyrics from Search.")
+            return AutoOffsetState.Failed("The lyrics seem to be more than 15 seconds off, which is more than the offset can shift. Try other lyrics from Search.")
         }
         return AutoOffsetState.Found(estimate)
     }
 
     private companion object {
-        /** Whisper listens in 30-second pieces. */
-        const val WINDOW_MS = 30_000L
+        /** 30 seconds of lyrics plus 15 either side, so lyrics up to 15 s off still land in it. */
+        const val WINDOW_MS = 60_000L
         const val MAX_WINDOWS = 3
     }
 }
