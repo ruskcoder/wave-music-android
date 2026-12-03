@@ -54,6 +54,7 @@ internal object Parser {
                 thumbnail = thumb,
                 isVideo = isVideo,
                 setVideoId = r.o("playlistItemData").str("playlistSetVideoId"),
+                explicit = isExplicit(r),
             )
             return SongItem(song, subtitleOf(detailRuns))
         }
@@ -111,6 +112,7 @@ internal object Parser {
                     thumbnail = thumb,
                     isVideo = videoType != null && videoType != "MUSIC_VIDEO_TYPE_ATV",
                     setVideoId = null,
+                    explicit = isExplicit(r),
                 )
                 SongItem(song, subtitle)
             }
@@ -131,6 +133,7 @@ internal object Parser {
             thumbnail = bestThumbnail(r.o("thumbnail")),
             isVideo = false,
             setVideoId = null,
+            explicit = isExplicit(r),
         )
     }
 
@@ -142,6 +145,7 @@ internal object Parser {
         thumbnail: String?,
         isVideo: Boolean,
         setVideoId: String?,
+        explicit: Boolean,
     ): Song {
         val artists = artistRefs(runs).ifEmpty { plainArtists(runs) }
         val album = runs.firstNotNullOfOrNull { run ->
@@ -159,8 +163,15 @@ internal object Parser {
             album = album,
             isVideo = isVideo,
             setVideoId = setVideoId,
+            explicit = explicit,
         )
     }
+
+    /** Rows and queue entries carry `badges`; cards and the top result carry `subtitleBadges`. */
+    private fun isExplicit(r: JSONObject): Boolean =
+        (r.arr("badges") + r.arr("subtitleBadges")).any {
+            it.o("musicInlineBadgeRenderer", "icon").str("iconType") == "MUSIC_EXPLICIT_BADGE"
+        }
 
     private fun artistRefs(runs: List<JSONObject>): List<ArtistRef> = runs.mapNotNull { run ->
         val b = run.o("navigationEndpoint", "browseEndpoint") ?: return@mapNotNull null
@@ -280,7 +291,7 @@ internal object Parser {
                 }
             }
             watch?.str("videoId") != null -> SongItem(
-                songFromRuns(watch.str("videoId")!!, name, subRuns, subRuns.map { it.optString("text") }.lastOrNull { DURATION.matches(it.trim()) }, thumb, false, null),
+                songFromRuns(watch.str("videoId")!!, name, subRuns, subRuns.map { it.optString("text") }.lastOrNull { DURATION.matches(it.trim()) }, thumb, false, null, isExplicit(card)),
                 subtitle,
             )
             else -> return null

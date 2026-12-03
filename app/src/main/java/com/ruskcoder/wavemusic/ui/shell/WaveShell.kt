@@ -473,6 +473,7 @@ private fun Page(entry: NavEntry, contentPadding: PaddingValues) {
         Route.Backup -> com.ruskcoder.wavemusic.ui.settings.BackupScreen(contentPadding)
         Route.Settings -> SettingsHomeScreen(contentPadding)
         Route.Appearance -> AppearanceScreen(contentPadding)
+        Route.DownloadSettings -> com.ruskcoder.wavemusic.ui.settings.DownloadSettingsScreen(contentPadding)
         Route.Playback -> PlaybackScreen(contentPadding)
         Route.Accounts -> AccountsScreen(contentPadding)
         Route.Developer -> DeveloperScreen(contentPadding)

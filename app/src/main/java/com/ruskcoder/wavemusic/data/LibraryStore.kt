@@ -264,6 +264,7 @@ class LibraryStore(
             .put("duration", s.durationSec)
             .put("thumb", s.thumbnailUrl)
             .put("video", s.isVideo)
+            .put("explicit", s.explicit)
             .put("artists", JSONArray(s.artists.map { JSONObject().put("id", it.id).put("name", it.name) }))
             .put("album", s.album?.let { JSONObject().put("id", it.id).put("name", it.name) })
 
@@ -276,6 +277,7 @@ class LibraryStore(
             artists = o.objects("artists").map { ArtistRef(it.optStringOrNull("id"), it.optString("name")) },
             album = o.optJSONObject("album")?.let { AlbumRef(it.getString("id"), it.optString("name")) },
             isVideo = o.optBoolean("video"),
+            explicit = o.optBoolean("explicit"),
         )
 
         private fun albumJson(a: AlbumItem) = JSONObject()

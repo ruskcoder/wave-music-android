@@ -137,6 +137,7 @@ object Icons {
     val PauseFilled = com.ruskcoder.wavemusic.R.drawable.wave_pause_filled
     val SkipForwardFilled = com.ruskcoder.wavemusic.R.drawable.wave_skip_forward_filled
     val SkipBackFilled = com.ruskcoder.wavemusic.R.drawable.wave_skip_back_filled
+    val Explicit = com.ruskcoder.wavemusic.R.drawable.wave_explicit
     val HeartFilled = com.ruskcoder.wavemusic.R.drawable.wave_heart_filled
     val FastForwardFilled = com.ruskcoder.wavemusic.R.drawable.wave_fast_forward_filled
     val RewindFilled = com.ruskcoder.wavemusic.R.drawable.wave_rewind_filled

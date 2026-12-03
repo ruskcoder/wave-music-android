@@ -199,6 +199,27 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var radioContinuation: String? = null
     private var radioJob: Job? = null
 
+    // ---- Listening stats ----
+
+    /** Writes down every play, and reports it to YouTube. */
+    private val plays = com.ruskcoder.wavemusic.data.plays.PlayTracker(wave) { id ->
+        val live = _ui.value.takeIf { it.currentId == id }?.durationMs ?: 0L
+        val song = songFor(id)
+        com.ruskcoder.wavemusic.data.plays.PlayContext(
+            song = song,
+            durationMs = live.takeIf { it > 0 } ?: (song.durationSec * 1000L),
+            queueName = queueName,
+            shuffled = shuffled.value,
+            loopMode = loopMode.value.name,
+        )
+    }
+
+    private fun songFor(id: String): Song = known[id] ?: _ui.value.takeIf { it.currentId == id }.let { st ->
+        Song(id, st?.title.orEmpty(), st?.artist.orEmpty(), ((st?.durationMs ?: 0) / 1000).toInt(), thumbnailUrl = st?.thumbnailUrl)
+    }
+
+    private fun endPlay(reason: String) = plays.end(reason, player?.currentPosition ?: 0)
+
     // ---- Persistent queue: saved as it changes, restored paused on the next launch ----
 
     /** A song brought back from the last launch, shown paused, loaded only when played. */
@@ -265,7 +286,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     /** Loads and plays the restored song from where it was left. */
     private fun resumeRestored(): Boolean {
         val r = restored ?: return false
-        startPlayback(r.videoId, resumeAtMs = r.positionMs)
+        startPlayback(r.videoId, resumeAtMs = r.positionMs, startReason = "resumed")
         return true
     }
 
@@ -568,23 +589,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
-        // Each song that actually starts playing goes into the account's YouTube Music history
-        // (once per time it's started, like the website), when signed in and the setting is on.
+        // Each song that actually starts playing goes on the phone's History page. (Play counts,
+        // listening time and YouTube's history are [plays]' job.)
         viewModelScope.launch {
-            var synced: String? = null
+            var recorded: String? = null
             _ui.collect { st ->
                 val id = st.currentId
-                if (id == null || st.status == Status.Resolving) synced = null
-                if (id == null || id == synced || st.status != Status.Playing) return@collect
-                synced = id
-                wave.history.record(
-                    known[id] ?: Song(id, st.title.orEmpty(), st.artist.orEmpty(), (st.durationMs / 1000).toInt(), thumbnailUrl = st.thumbnailUrl),
-                )
-                if (!settings.value.syncHistory || !wave.ytm.signedIn) return@collect
-                launch(Dispatchers.IO) {
-                    runCatching { wave.ytm.addToHistory(id) }
-                        .onFailure { android.util.Log.w("WaveHistory", "Couldn't add $id to history", it) }
-                }
+                if (id == null || st.status == Status.Resolving) recorded = null
+                if (id == null || id == recorded || st.status != Status.Playing) return@collect
+                recorded = id
+                wave.history.record(songFor(id))
             }
         }
         viewModelScope.launch {
@@ -779,6 +793,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun crossfadeInto(q: QueuedNext, fadeMs: Long) {
         val old = player ?: return
+        plays.end("finished", old.currentPosition)
+        plays.begin(q.id, "auto")
         stallJob?.cancel()
         ticker?.cancel()
         nextJob?.cancel()
@@ -1029,6 +1045,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Stops playback and clears the queue, which hides the mini player. */
     fun stop() {
+        endPlay("stopped")
         playJob?.cancel()
         radioJob?.cancel()
         radioContinuation = null
@@ -1064,9 +1081,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         if (queueIndex > 0) {
+            endPlay("previous")
             queueIndex--
             publishQueue()
-            startPlayback(queue[queueIndex])
+            startPlayback(queue[queueIndex], startReason = "previous")
         }
     }
 
@@ -1092,9 +1110,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun playPrevious() {
         if (queueIndex <= 0) return
+        endPlay("previous")
         queueIndex--
         publishQueue()
-        startPlayback(queue[queueIndex])
+        startPlayback(queue[queueIndex], startReason = "previous")
     }
 
     fun skipNext() = advanceNext(autoplay = true)
@@ -1102,17 +1121,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     /** The next song; [autoplay] false loads it paused (after an end-of-song sleep timer). */
     private fun advanceNext(autoplay: Boolean) {
         if (queue.isEmpty()) return
+        // Still going means it was skipped; a song that finished has already been ended.
+        val startReason = if (plays.active) "next" else "auto"
         if (queueIndex + 1 >= queue.size) {
             // Looping the list: back to the first song.
             if (loopMode.value != LoopMode.All) return
+            endPlay("next")
             queueIndex = 0
             publishQueue()
-            startPlayback(queue[0], autoplay = autoplay)
+            startPlayback(queue[0], autoplay = autoplay, startReason = startReason)
             return
         }
+        endPlay("next")
         queueIndex++
         publishQueue()
-        startPlayback(queue[queueIndex], autoplay = autoplay)
+        startPlayback(queue[queueIndex], autoplay = autoplay, startReason = startReason)
     }
 
     fun updateSettings(transform: (SpeedSettings) -> SpeedSettings) {
@@ -1127,6 +1150,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearCaches() {
+        endPlay("stopped")
         playJob?.cancel()
         finishOutgoing()
         releasePlayer()
@@ -1140,7 +1164,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     /** Songs skipped in a row because they couldn't play offline. */
     private var offlineSkips = 0
 
-    private fun startPlayback(id: String, attempt: Int = 0, resumeAtMs: Long = 0, autoplay: Boolean = true) {
+    private fun startPlayback(id: String, attempt: Int = 0, resumeAtMs: Long = 0, autoplay: Boolean = true, startReason: String = "selected") {
+        // A retry carries on with the same play; anything else replaces what was playing.
+        if (attempt == 0) {
+            endPlay("replaced")
+            plays.begin(id, startReason, resumeAtMs)
+        }
         val s = settings.value
         val wasPrefetched = pending?.key == keyOf(id, s)
         // Preloaded from search (or ahead in the queue): carry on from what's already fetched.
@@ -1493,6 +1522,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         cacheBytes = stats.cacheBytes.get(),
                     )
                 }
+                plays.tick(pl.currentPosition)
                 maybeCrossfade(pl)
                 delay(250)
             }
@@ -1502,6 +1532,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             val ended = events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED
+            if (ended) plays.end("finished", player.currentPosition)
             val more = queueIndex + 1 < queue.size || loopMode.value == LoopMode.All
             if (ended && sleepTimer.value?.endOfSong == true) {
                 // The end-of-song sleep timer: stop here, with the next song loaded and paused.
@@ -1534,6 +1565,31 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            val id = _ui.value.currentId ?: return
+            val p = exo ?: return
+            plays.setPlaying(id, isPlaying, p.currentPosition)
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady) plays.paused()
+        }
+
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            when (reason) {
+                // Straight on to the next song (gapless), or round again (repeat one).
+                Player.DISCONTINUITY_REASON_AUTO_TRANSITION -> {
+                    val id = newPosition.mediaItem?.mediaId ?: return
+                    val again = newPosition.mediaItemIndex == oldPosition.mediaItemIndex
+                    plays.end("finished", oldPosition.positionMs)
+                    plays.begin(id, if (again) "repeat" else "auto", newPosition.positionMs)
+                    if (exo?.isPlaying == true) plays.setPlaying(id, true, newPosition.positionMs)
+                }
+                Player.DISCONTINUITY_REASON_SEEK -> plays.seeked(oldPosition.positionMs, newPosition.positionMs)
+                else -> plays.moved(oldPosition.positionMs, newPosition.positionMs)
+            }
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
             val q = queuedNext ?: return
@@ -1556,6 +1612,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val q = queuedNext
             if (q != null && q.inPlayer && p != null && p.duration > 0 && p.currentPosition >= p.duration - 3_000) {
                 android.util.Log.w("WavePlayback", "Queued ${q.id} failed: ${error.errorCodeName}", error)
+                plays.end("finished", p.currentPosition)
                 queuedNext = null
                 wave.resolver.invalidate(q.id, settings.value.lowData)
                 preferFallback += q.id
@@ -1624,6 +1681,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        endPlay("closed")
         savePosition()
         saveJob?.let { if (it.isActive) saveQueueNow() }
         finishOutgoing()

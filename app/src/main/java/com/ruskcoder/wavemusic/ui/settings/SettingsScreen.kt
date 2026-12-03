@@ -234,6 +234,7 @@ fun SettingsHomeScreen(contentPadding: PaddingValues) {
         }
         Group("Listening") {
             SettingsRow("Playback", Icons.AudioLines, chevron = true) { app.open(Route.Playback) }
+            SettingsRow("Downloads", Icons.Download, chevron = true) { app.open(Route.DownloadSettings) }
             SettingsRow("Lyrics", Icons.Lyrics, chevron = true) { app.open(Route.Lyrics) }
         }
         Group("Personalize") {
@@ -372,6 +373,24 @@ private fun CrossfadeLength(seconds: Int, onChange: (Int) -> Unit) {
             track = controlTint(),
             fill = colors.accent,
         )
+    }
+}
+
+// ---- Downloads -----------------------------------------------------------------------------------
+
+@Composable
+fun DownloadSettingsScreen(contentPadding: PaddingValues) {
+    val app = LocalApp.current
+    val settings by app.player.settings.collectAsStateWithLifecycle()
+    SettingsPage("Downloads", contentPadding) {
+        Group("Auto-download songs on") {
+            ToggleRow("Add to playlist", settings.downloadOnPlaylistAdd, icon = Icons.ListPlus) { on ->
+                app.player.updateSettings { it.copy(downloadOnPlaylistAdd = on) }
+            }
+            ToggleRow("Like", settings.downloadOnLike, icon = Icons.Heart) { on ->
+                app.player.updateSettings { it.copy(downloadOnLike = on) }
+            }
+        }
     }
 }
 

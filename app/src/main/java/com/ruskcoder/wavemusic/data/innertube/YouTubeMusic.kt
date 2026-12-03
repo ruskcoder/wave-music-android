@@ -154,27 +154,58 @@ class YouTubeMusic(
 
     // ---- Watch history -------------------------------------------------------------------------
 
-    /**
-     * Adds [videoId] to the signed-in account's YouTube Music history, the way the website does:
-     * the player response carries a playback-tracking URL, and fetching it (signed, with a
-     * client playback nonce) records the play. Does nothing when signed out.
-     */
-    suspend fun addToHistory(videoId: String) = withContext(Dispatchers.IO) {
-        val c = cookie() ?: return@withContext
-        if (sapisid(c) == null) return@withContext
+    /** Where to report a play of [videoId], with a fresh playback nonce for this play. */
+    suspend fun playTracking(videoId: String): PlayTracking = withContext(Dispatchers.IO) {
+        check(signedIn) { "Not signed in" }
         val player = post("player", JSONObject().put("videoId", videoId))
-        val base = player.optJSONObject("playbackTracking")
-            ?.optJSONObject("videostatsPlaybackUrl")
-            ?.optString("baseUrl")
-            ?.takeIf { it.isNotBlank() }
-            ?: error("No playback tracking for $videoId")
+        val urls = player.optJSONObject("playbackTracking")
+        fun url(name: String) = urls?.optJSONObject(name)?.optString("baseUrl")?.takeIf { it.isNotBlank() }
+            ?: error("No $name for $videoId")
         val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-        val cpn = (1..16).map { alphabet.random() }.joinToString("")
+        PlayTracking(
+            playbackUrl = url("videostatsPlaybackUrl"),
+            watchTimeUrl = url("videostatsWatchtimeUrl"),
+            nonce = (1..16).map { alphabet.random() }.joinToString(""),
+            startedAtMs = android.os.SystemClock.elapsedRealtime(),
+        )
+    }
+
+    /** Adds the play to the signed-in account's history, the way the website does. */
+    suspend fun reportPlayStart(t: PlayTracking) = report(t, t.playbackUrl, emptyMap())
+
+    /** Reports the [segments] (media positions, ms) heard since the last report. */
+    suspend fun reportWatchTime(t: PlayTracking, segments: List<Pair<Long, Long>>, durationMs: Long, playing: Boolean, final: Boolean) {
+        fun sec(ms: Long) = String.format(Locale.US, "%.3f", ms / 1000.0)
+        val end = segments.lastOrNull()?.second ?: t.lastPositionMs
+        // A long backlog goes in several requests, to keep their URLs short.
+        val chunks = segments.chunked(20).ifEmpty { listOf(listOf(end to end)) }
+        chunks.forEachIndexed { i, chunk ->
+            val query = buildMap {
+                put("cmt", sec(chunk.last().second))
+                put("st", chunk.joinToString(",") { sec(it.first) })
+                put("et", chunk.joinToString(",") { sec(it.second) })
+                put("state", if (playing) "playing" else "paused")
+                if (durationMs > 0) put("len", sec(durationMs))
+                if (final && i == chunks.lastIndex) put("final", "1")
+            }
+            report(t, t.watchTimeUrl, query)
+        }
+        t.lastPositionMs = end
+    }
+
+    private suspend fun report(t: PlayTracking, base: String, query: Map<String, String>) = withContext(Dispatchers.IO) {
+        val c = cookie()?.takeIf { sapisid(it) != null } ?: error("Not signed in")
         val url = base.toHttpUrl().newBuilder()
+            .scheme("https")
             .setQueryParameter("ver", "2")
             .setQueryParameter("c", "WEB_REMIX")
-            .setQueryParameter("cpn", cpn)
+            .setQueryParameter("cver", CLIENT_VERSION)
+            .setQueryParameter("cpn", t.nonce)
+            .setQueryParameter("rt", ((android.os.SystemClock.elapsedRealtime() - t.startedAtMs) / 1000).toString())
+            .apply { query.forEach { (k, v) -> setQueryParameter(k, v) } }
             .build()
+        // The sign-in cookie only ever goes to YouTube.
+        check(url.host == "youtube.com" || url.host.endsWith(".youtube.com")) { "Unexpected host ${url.host}" }
         val request = Request.Builder()
             .url(url)
             .get()
@@ -182,7 +213,10 @@ class YouTubeMusic(
             .header("Origin", ORIGIN)
             .header("Referer", "$ORIGIN/")
             .header("Cookie", c)
-            .apply { sapisidHash(c)?.let { header("Authorization", it).header("X-Goog-AuthUser", "0") } }
+            .apply {
+                sapisidHash(c)?.let { header("Authorization", it).header("X-Goog-AuthUser", authUser()?.ifBlank { null } ?: "0") }
+                pageId()?.takeIf { it.isNotBlank() }?.let { header("X-Goog-PageId", it) }
+            }
             .build()
         client.newCall(request).execute().use { r ->
             if (!r.isSuccessful) error("History ${r.code}")
@@ -415,4 +449,9 @@ class YouTubeMusic(
             return "SAPISIDHASH ${time}_$hex"
         }
     }
+}
+
+/** Where YouTube takes reports of one play, and the nonce that ties them together. */
+class PlayTracking(val playbackUrl: String, val watchTimeUrl: String, val nonce: String, val startedAtMs: Long) {
+    @Volatile var lastPositionMs: Long = 0
 }

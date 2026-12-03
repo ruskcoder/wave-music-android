@@ -1039,6 +1039,7 @@ fun AppController.showAddToPlaylist(songs: List<Song>) {
             askNewPlaylist { name, toAccount ->
                 scope.launch {
                     val target = library.createPlaylist(name, songs, toAccount)
+                    autoDownloadAdded(songs)
                     if (also.isEmpty()) toast("Added to ${target.name}") else addToPlaylists(also, songs, alreadyAdded = 1)
                 }
             }
@@ -1060,10 +1061,16 @@ fun AppController.showAddToPlaylist(songs: List<Song>) {
     }
 }
 
+/** Downloads songs just added to a playlist, when that's on in Options. */
+private fun AppController.autoDownloadAdded(songs: List<Song>) {
+    if (wave.settings.state.value.downloadOnPlaylistAdd) wave.downloads.download(songs)
+}
+
 /** Adds [songs] to every target, then shows one toast for all of them. */
 private fun AppController.addToPlaylists(targets: List<PlaylistTarget>, songs: List<Song>, alreadyAdded: Int = 0) {
     scope.launch {
         val failed = targets.filter { t -> runCatching { library.addTo(t, songs) }.isFailure }
+        if (failed.size < targets.size) autoDownloadAdded(songs)
         val added = targets.size - failed.size + alreadyAdded
         toast(
             when {

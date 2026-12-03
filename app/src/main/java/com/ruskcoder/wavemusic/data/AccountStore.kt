@@ -31,6 +31,13 @@ class AccountStore(context: Context) {
     val authUser: String? get() = prefs.getString(K_AUTH_USER, null)
     val pageId: String? get() = prefs.getString(K_PAGE_ID, null)
 
+    /** Tells accounts apart without holding who they are; null when signed out. */
+    val key: String?
+        get() = if (!signedIn) null else {
+            val id = "${prefs.getString(K_EMAIL, null)}|${authUser.orEmpty()}|${pageId.orEmpty()}"
+            java.util.UUID.nameUUIDFromBytes(id.toByteArray()).toString()
+        }
+
     fun signIn(cookie: String, authUser: String? = null, pageId: String? = null) {
         prefs.edit()
             .putString(K_COOKIE, cookie)

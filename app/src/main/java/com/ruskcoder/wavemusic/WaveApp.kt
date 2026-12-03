@@ -73,6 +73,8 @@ class WaveApp : Application(), coil.ImageLoaderFactory {
 
     val likes: com.ruskcoder.wavemusic.data.LikesStore by lazy { com.ruskcoder.wavemusic.data.LikesStore(this, ytm, account, appScope) }
     val history: com.ruskcoder.wavemusic.data.HistoryStore by lazy { com.ruskcoder.wavemusic.data.HistoryStore(this, appScope) }
+    /** Every play, for listening stats. */
+    val plays: com.ruskcoder.wavemusic.data.plays.PlayDb by lazy { com.ruskcoder.wavemusic.data.plays.PlayDb(this, appScope) }
     val lyricsEdits: com.ruskcoder.wavemusic.data.LyricsEditStore by lazy { com.ruskcoder.wavemusic.data.LyricsEditStore(this, appScope) }
     /** The opt-in speech model for lyrics auto-offset, and the detection that uses it. */
     val whisperModel: com.ruskcoder.wavemusic.data.align.WhisperModelStore by lazy { com.ruskcoder.wavemusic.data.align.WhisperModelStore(this, okHttp, appScope) }

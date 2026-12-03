@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import com.ruskcoder.wavemusic.WaveApp
+import com.ruskcoder.wavemusic.data.plays.PlayDb
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,7 +23,7 @@ import java.util.zip.ZipOutputStream
 /** What a backup can hold. Each is chosen when backing up, and again when restoring. */
 enum class BackupPart(val label: String, val detail: String) {
     Settings("Settings", "Playback, appearance, lyrics and sort choices"),
-    Library("Playlists and library", "Phone playlists, liked songs, saved albums, followed artists, history and the queue"),
+    Library("Playlists and library", "Phone playlists, liked songs, saved albums, followed artists, history, listening stats and the queue"),
     SignIns("Sign-ins", "Your Google (YouTube Music) and Discord sign-ins. Keep this backup private."),
     Downloads("Downloaded songs", "Every song saved on the phone, so they play offline straight after restoring"),
 }
@@ -58,7 +59,7 @@ class BackupManager(private val app: WaveApp) {
         BackupPart.SignIns to listOf("account", "discord"),
     )
     private val filesByPart = mapOf(
-        BackupPart.Library to listOf("library.json", "likes.json", "history.json", "lyrics_edits.json"),
+        BackupPart.Library to listOf("library.json", "likes.json", "history.json", "lyrics_edits.json", PlayDb.FILE),
         BackupPart.Downloads to listOf("downloads.json"),
     )
 
@@ -83,7 +84,17 @@ class BackupManager(private val app: WaveApp) {
             zip.putText("manifest.json", manifest.toString())
             for (part in parts) {
                 prefsByPart[part].orEmpty().forEach { name -> zip.putText("prefs/$name.json", prefsToJson(app.getSharedPreferences(name, Context.MODE_PRIVATE)).toString()) }
-                filesByPart[part].orEmpty().forEach { name ->
+                for (name in filesByPart[part].orEmpty()) {
+                    if (name == PlayDb.FILE) {
+                        // A copy taken between writes: the live file could change under the zip.
+                        val copy = File(app.cacheDir, "backup-$name")
+                        try {
+                            if (app.plays.copyTo(copy)) zip.putFile("files/$name", copy) {}
+                        } finally {
+                            copy.delete()
+                        }
+                        continue
+                    }
                     val f = File(filesDir, name)
                     if (f.isFile) zip.putFile("files/$name", f) {}
                 }
@@ -151,6 +162,7 @@ class BackupManager(private val app: WaveApp) {
                                 }
                             }
                             name.startsWith("files/") && name.count { it == '/' } == 1 -> {
+                                if (leaf in filesWanted && leaf == PlayDb.FILE) app.plays.close()
                                 if (leaf in filesWanted) zip.getInputStream(entry).use { writeAtomically(File(filesDir, leaf), it) {} }
                             }
                             name.startsWith("downloads/") && name.count { it == '/' } == 1 && songs -> {

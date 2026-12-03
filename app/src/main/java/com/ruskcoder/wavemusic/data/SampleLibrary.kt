@@ -16,6 +16,7 @@ data class Song(
     val isVideo: Boolean = false,
     /** YouTube Music's per-entry ID inside a playlist; needed to remove the entry again. */
     val setVideoId: String? = null,
+    val explicit: Boolean = false,
 )
 
 data class ArtistRef(val id: String?, val name: String)

@@ -266,7 +266,7 @@ fun rememberDownloadsView(): DownloadsView {
         (likes.songs.map { it.song } + library.playlists.flatMap { it.songs } + wave.history.entries.value.map { it.song })
             .associateBy { it.videoId }
     }
-    fun songFor(id: String) = meta[id]?.song ?: lookup[id] ?: Song(id, "Unknown song", "", 0)
+    fun songFor(id: String) = meta[id]?.song?.let { s -> if (lookup[id]?.explicit == true) s.copy(explicit = true) else s } ?: lookup[id] ?: Song(id, "Unknown song", "", 0)
     val doneIds = states.filterValues { it is DownloadState.Done }.keys
     // Newest first by the time each was asked for; older ones without a time go last.
     val byDate = doneIds.sortedByDescending { meta[it]?.addedAtMs ?: 0L }.map(::songFor)

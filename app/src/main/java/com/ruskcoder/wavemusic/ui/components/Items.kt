@@ -408,7 +408,7 @@ private fun SongRowContent(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            // (saved icon) 3:15 • artist
+            // (saved icon) (explicit icon) 3:15 • artist
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (downloaded) {
                     WaveIcon(Icons.CircleCheck, size = 13.dp, tint = colors.contentDim)
@@ -417,6 +417,10 @@ private fun SongRowContent(
                     // Spins while the song is waiting or downloading; the check replaces it when done.
                     CircularProgressIndicator(color = colors.contentDim, strokeWidth = 1.5.dp, modifier = Modifier.size(11.dp))
                     Spacer(Modifier.width(6.dp))
+                }
+                if (song.explicit) {
+                    WaveIcon(Icons.Explicit, size = 13.dp, tint = colors.contentDim)
+                    Spacer(Modifier.width(5.dp))
                 }
                 Text(
                     subtitle ?: listOf(

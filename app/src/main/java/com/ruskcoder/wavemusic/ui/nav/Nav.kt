@@ -58,6 +58,7 @@ sealed interface Route {
     data object Backup : Route
     data object Appearance : Route
     data object Playback : Route
+    data object DownloadSettings : Route
     data object Accounts : Route
     data object Developer : Route
     data object Login : Route
@@ -169,6 +170,7 @@ class AppController(
     /** Likes or unlikes [song] (mirrored to YouTube Music when signed in). */
     fun toggleLike(song: Song) {
         val liked = wave.likes.toggle(song)
+        if (liked && wave.settings.state.value.downloadOnLike) wave.downloads.download(listOf(song))
         toast(if (liked) "Added to Liked songs" else "Removed from Liked songs")
     }
 
