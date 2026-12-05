@@ -30,6 +30,9 @@ object PlayerFactory {
 
     private const val CHUNK_BYTES = 512L * 1024
 
+    /** Buffer-ahead target: long enough to hold a whole song. */
+    private const val FULL_SONG_MS = 30 * 60 * 1000
+
     /**
      * Data source stack, top to bottom:
      *   CacheDataSource (disk cache, optional)
@@ -77,14 +80,16 @@ object PlayerFactory {
                 ranged
             }
 
+        // Min = max so loading never pauses: the whole song is fetched from the start (bounded
+        // by the default byte target, which covers any normal song's audio).
         val loadControl = if (settings.fastStart) {
-            // Start as soon as 250 ms of audio is buffered; keep a smaller (cheaper) buffer ahead.
+            // Start as soon as 250 ms of audio is buffered.
             DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 50_000, 250, 1_000)
+                .setBufferDurationsMs(FULL_SONG_MS, FULL_SONG_MS, 250, 1_000)
                 .build()
         } else {
             DefaultLoadControl.Builder()
-                .setBufferDurationsMs(50_000, 50_000, 2_500, 5_000)
+                .setBufferDurationsMs(FULL_SONG_MS, FULL_SONG_MS, 2_500, 5_000)
                 .build()
         }
 

@@ -42,7 +42,15 @@ import com.ruskcoder.wavemusic.ui.theme.LocalWaveColors
 
 /** The shell's haze state and the z-index of the layer being drawn. */
 @Immutable
-data class FrostLayer(val state: HazeState, val z: Float)
+data class FrostLayer(
+    val state: HazeState,
+    val z: Float,
+    /**
+     * Layers a page's frost leaves out: settings pages under another settings page. Each one is
+     * already the tabs blurred under a scrim, so blurring it again stacked a second tint on top.
+     */
+    val skip: Set<Float> = emptySet(),
+)
 
 val LocalFrostLayer = staticCompositionLocalOf<FrostLayer?> { null }
 
@@ -70,7 +78,7 @@ fun BoxScope.FrostedPageBackground(art: String? = null) {
             Modifier
                 .matchParentSize()
                 .hazeBlur(
-                    input = HazeInput.Sources(layer.state, HazeSourceSelection.All.where { it.zIndex < layer.z }),
+                    input = HazeInput.Sources(layer.state, HazeSourceSelection.All.where { it.zIndex < layer.z && it.zIndex !in layer.skip }),
                     style = style,
                     performanceMode = HazePerformanceMode.Balanced,
                 ),

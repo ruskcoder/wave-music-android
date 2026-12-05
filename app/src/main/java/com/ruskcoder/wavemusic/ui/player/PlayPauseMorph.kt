@@ -141,7 +141,12 @@ internal fun PlayPauseIcon(
         return
     }
     // 0 is play, 1 is pause.
-    val t by animateFloatAsState(if (isPlaying) 1f else 0f, tween(260, easing = MorphEase), label = "playPause")
+    val morph = LocalButtonMotion.current.playPause
+    val t by animateFloatAsState(
+        if (isPlaying) 1f else 0f,
+        if (morph) tween(260, easing = MorphEase) else androidx.compose.animation.core.snap(),
+        label = "playPause",
+    )
     val shapes = Shapes
     val path = remember { Path() }
     Canvas(

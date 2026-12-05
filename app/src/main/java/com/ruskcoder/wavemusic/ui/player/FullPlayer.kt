@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.media.MediaRouter2
 import android.os.Build
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -55,10 +58,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ruskcoder.wavemusic.ui.nav.LocalApp
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
+import com.ruskcoder.wavemusic.ui.menus.showSleepTimer
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,6 +81,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -99,6 +109,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.ruskcoder.wavemusic.R
+import com.ruskcoder.wavemusic.data.PlayerSliderStyle
 import com.ruskcoder.wavemusic.ui.PlayerViewModel
 import com.ruskcoder.wavemusic.ui.Status
 import com.ruskcoder.wavemusic.ui.UiState
@@ -129,6 +140,9 @@ private const val BackdropBlurAmount = 60
 
 /** ArchiveTune's QueuePeekHeight, the V8 footer height above the nav bar. */
 private val FooterPeekHeight = 64.dp
+
+/** From the top of the bottom bar to the top of its 36dp pills. */
+private val FooterPillInset = (FooterPeekHeight - 36.dp) / 2
 
 /*
  * ArchiveTune's app font: a single static Poppins Regular file. Bold text is synthesised from
@@ -169,11 +183,45 @@ private class BackdropLayer(val url: String) {
     var failed by mutableStateOf(false)
 }
 
+/** The full player's background as set in Appearance settings. */
 @Composable
-fun BoxScope.FullPlayerBackground(ui: UiState) {
+fun BoxScope.FullPlayerBackground(ui: UiState, settings: com.ruskcoder.wavemusic.data.SpeedSettings) =
+    FullPlayerBackground(
+        ui = ui,
+        style = settings.playerBackground,
+        artTint = settings.playerArtTint / 100f,
+        colorsTint = settings.playerColorsTint / 100f,
+        zoom = settings.playerArtZoom / 100f,
+        blur = settings.playerArtBlur / 100f,
+        stages = settings.playerColorsStages,
+    )
+
+@Composable
+fun BoxScope.FullPlayerBackground(
+    ui: UiState,
+    style: com.ruskcoder.wavemusic.data.BackgroundStyle = com.ruskcoder.wavemusic.data.BackgroundStyle.Artwork,
+    /** Black over the blurred art and over the colours (0 to 1), and the art's zoom. */
+    artTint: Float = 0.52f,
+    colorsTint: Float = 0.42f,
+    zoom: Float = 1.16f,
+    /** The blur, 0 to 1 of the most, and the gradient's number of colour patches. */
+    blur: Float = BackdropBlurAmount / 100f,
+    stages: Int = 3,
+) {
+    // The art's colours drifting, or a plain dark fill, instead of the blurred art.
+    if (style != com.ruskcoder.wavemusic.data.BackgroundStyle.Artwork) {
+        Box(Modifier.matchParentSize().background(if (style == com.ruskcoder.wavemusic.data.BackgroundStyle.Solid) PlainPlayerColor else Color.Black)) {
+            if (style == com.ruskcoder.wavemusic.data.BackgroundStyle.Colors) {
+                com.ruskcoder.wavemusic.ui.shell.ColorsLayer(ui.artSeed, ui.artTintDark, ui.artTintLight, stages, ui.artPoints)
+                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = colorsTint)))
+            }
+        }
+        return
+    }
     var artFailed by remember(ui.artworkUrl) { mutableStateOf(false) }
     val url = if (artFailed) ui.thumbnailUrl else ui.artworkUrl
-    val blurRadiusDp = 44.dp * (BackdropBlurAmount.toFloat() / 100f)
+    // 60% (the default) is 26dp; the scale steepens toward 100% for a much heavier blur.
+    val blurRadiusDp = 26.4.dp * (blur / 0.6f) * (blur / 0.6f)
     val swipe = LocalArtSwipe.current
 
     // The song playing, plus the songs either side kept loaded (invisible), so a swipe or a skip
@@ -235,7 +283,9 @@ fun BoxScope.FullPlayerBackground(ui: UiState) {
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    alpha = 0.66f
+                    // At the default tint (52%) the art is at 66%; less tint lets more of it
+                    // through, up to all of it at 0%.
+                    alpha = (1f - 0.654f * artTint).coerceIn(0.3f, 1f)
                     compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
                 },
         ) {
@@ -263,8 +313,8 @@ fun BoxScope.FullPlayerBackground(ui: UiState) {
                         )
                         .then(if (blurRadiusDp > 0.dp) Modifier.blur(blurRadiusDp) else Modifier)
                         .graphicsLayer {
-                            scaleX = 1.16f
-                            scaleY = 1.16f
+                            scaleX = zoom
+                            scaleY = zoom
                             alpha = layer.alpha.value
                         },
                 )
@@ -276,10 +326,13 @@ fun BoxScope.FullPlayerBackground(ui: UiState) {
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.52f)),
+                    .background(Color.Black.copy(alpha = artTint)),
         )
     }
 }
+
+/** The full player's plain background. */
+private val PlainPlayerColor = Color(0xFF111114)
 
 /** ArchiveTune's artwork request has no crossfade. Wave's letterbox trim is kept for YouTube art. */
 @Composable
@@ -333,8 +386,18 @@ internal class V8State(
     val canSkipNext: Boolean,
     val sliderPosition: Long?,
     val position: Long,
+    /** How far the song is loaded, for the seek bar's buffered track. */
+    val buffered: Long,
     val duration: Long,
     val codecLabel: String?,
+    /** The seek bar's look and line thickness (dp), from Appearance settings. */
+    val sliderStyle: PlayerSliderStyle = PlayerSliderStyle.Flat,
+    val sliderThickness: Int = PlayerSliderStyle.Flat.defaultThickness,
+    /** "Now Playing" and the playlist name above the art; swiping the art to change song. */
+    val showHeader: Boolean = true,
+    val artSwipe: Boolean = true,
+    val playButton: com.ruskcoder.wavemusic.data.PlayButtonStyle = com.ruskcoder.wavemusic.data.PlayButtonStyle.Icon,
+    val doubleTapLike: Boolean = false,
     /** The artwork card stack: this song on top, the queue's next songs under it. */
     val stackCurrent: StackCard,
     val stackPrevious: StackCard?,
@@ -366,6 +429,7 @@ fun FullPlayer(ui: UiState, viewModel: PlayerViewModel, onCollapse: () -> Unit) 
     val videoMode by viewModel.videoMode.collectAsStateWithLifecycle()
     val queue by viewModel.queueState.collectAsStateWithLifecycle()
     val loop by viewModel.loopMode.collectAsStateWithLifecycle()
+    val appSettings by viewModel.settings.collectAsStateWithLifecycle()
     val shownArt = if (artFailed) ui.thumbnailUrl else ui.artworkUrl
     // Cards are keyed by queue position + song, so the next card is the same composition (with
     // its picture already loaded) once it becomes the song playing.
@@ -408,13 +472,21 @@ fun FullPlayer(ui: UiState, viewModel: PlayerViewModel, onCollapse: () -> Unit) 
         canSkipNext = ui.hasNext,
         sliderPosition = sliderPosition,
         position = ui.positionMs,
+        buffered = ui.bufferedMs,
         duration = ui.durationMs,
         // "OPUS · 160": the codec, then the bitrate in kbps when it's known.
-        codecLabel = ui.codec?.let(::codecLabel)?.let { if (ui.kbps > 0) "$it · ${ui.kbps}" else it },
+        codecLabel = ui.codec?.let(::codecLabel)?.let { if (ui.kbps > 0) "$it · ${ui.kbps}" else it }
+            ?.takeIf { appSettings.showQualityBadge },
         stackCurrent = stackCurrent,
         stackPrevious = stackPrevious,
         stackNext = stackNext,
         stackController = stackController,
+        sliderStyle = appSettings.playerSlider,
+        sliderThickness = appSettings.playerSliderThickness,
+        showHeader = appSettings.playerHeader,
+        artSwipe = appSettings.artSwipe,
+        playButton = appSettings.playButton,
+        doubleTapLike = appSettings.doubleTapLike,
     )
     val actions = V8Actions(
         onMenuClick = {
@@ -465,9 +537,17 @@ fun FullPlayer(ui: UiState, viewModel: PlayerViewModel, onCollapse: () -> Unit) 
         onSwipePrevious = viewModel::playPrevious,
     )
 
+    val heartFlight = remember { HeartFlight() }
+    // A double tap on the art likes the song (never unlikes it).
+    heartFlight.onLike = {
+        val q = viewModel.queueState.value
+        val song = q.songs.getOrNull(q.index)?.takeIf { it.videoId == ui.currentId }
+        if (song != null && !app.wave.likes.isLiked(song.videoId)) app.toggleLike(song)
+    }
     CompositionLocalProvider(
         LocalTextStyle provides BodyLarge,
         LocalContentColor provides Foreground,
+        LocalHeartFlight provides heartFlight,
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -508,11 +588,13 @@ fun FullPlayer(ui: UiState, viewModel: PlayerViewModel, onCollapse: () -> Unit) 
                         onShowLyrics = { lyricsOpen = true },
                         onDeviceClick = { openMediaOutputSwitcher(context) },
                         device = rememberOutputDevice(),
+                        buttons = appSettings.footerButtons.takeIf { appSettings.footerThree },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .height(queueCollapsedHeight)
                             .padding(bottom = navBar),
                     )
+                    HeartBursts(heartFlight)
                 }
             }
             if (lyricsOpen || lyricsProgress > 0f) {
@@ -573,7 +655,7 @@ private fun V8PortraitContent(
         val volumeControlsHeight = transportToVolumeGap + 30.dp
         val reservedControlsHeight =
             headerTop +
-                56.dp +
+                (if (state.showHeader) 56.dp else 0.dp) +
                 headerToArtwork +
                 artworkToMetadata +
                 58.dp +
@@ -586,10 +668,14 @@ private fun V8PortraitContent(
         val maxArtworkSize =
             (maxWidth - contentPadding * 2)
                 .coerceAtMost(if (compactHeight) 360.dp else 420.dp)
+        // As wide as the text and buttons under it when there's room. The space kept under
+        // the transport row (where the volume bar was) is lent to the art to get there.
+        val heightLimited = maxHeight - reservedControlsHeight
         val artworkSize =
             maxArtworkSize
-                .coerceAtMost(maxHeight - reservedControlsHeight)
+                .coerceAtMost(heightLimited + volumeControlsHeight)
                 .coerceAtLeast(0.dp)
+        val borrowed = (artworkSize - heightLimited).coerceAtLeast(0.dp)
 
         Column(
             modifier =
@@ -600,7 +686,14 @@ private fun V8PortraitContent(
         ) {
             Spacer(Modifier.height(headerTop))
 
-            V8Header(title = "Now Playing", subtitle = state.subtitle, trailing = videoToggleFor(state, actions))
+            if (state.showHeader) {
+                V8Header(title = "Now Playing", subtitle = state.subtitle, trailing = videoToggleFor(state, actions))
+            } else {
+                // The video toggle still has a place, on its own.
+                videoToggleFor(state, actions)?.let { toggle ->
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { toggle() }
+                }
+            }
 
             Spacer(Modifier.height(headerToArtwork))
             Spacer(Modifier.weight(1f))
@@ -618,10 +711,16 @@ private fun V8PortraitContent(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(progressToTransportGap + 72.dp + volumeControlsHeight),
+                    .height(progressToTransportGap + 72.dp + volumeControlsHeight - borrowed),
                 contentAlignment = Alignment.Center,
             ) {
-                V8TransportControls(state = state, actions = actions)
+                // Centred between the bottom of the quality badge and the top of the bottom
+                // bar's buttons (the gap under this box plus the bar's inset above its pills).
+                V8TransportControls(
+                    state = state,
+                    actions = actions,
+                    modifier = Modifier.offset(y = (bottomGap + FooterPillInset) / 2),
+                )
             }
 
             Spacer(Modifier.height(bottomGap))
@@ -669,9 +768,11 @@ private fun V8LandscapeContent(
                     }
                 },
             ) {
-                V8Header(title = "Now Playing", subtitle = state.subtitle, trailing = videoToggleFor(state, actions))
+                if (state.showHeader) {
+                    V8Header(title = "Now Playing", subtitle = state.subtitle, trailing = videoToggleFor(state, actions))
 
-                Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(4.dp))
+                }
 
                 V8MetadataActions(state = state, actions = actions, inlineCodec = true)
             }
@@ -773,8 +874,8 @@ private fun V8HeaderText(
     ) {
         Text(
             text = title,
-            style = TitleLarge,
-            color = Foreground,
+            style = TitleMedium,
+            color = SecondaryForeground,
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -782,8 +883,8 @@ private fun V8HeaderText(
         )
         Text(
             text = subtitle,
-            style = TitleMedium,
-            color = SecondaryForeground,
+            style = TitleLarge,
+            color = Foreground,
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -811,6 +912,8 @@ private fun V8Media(
             previous = state.stackPrevious,
             next = state.stackNext.firstOrNull(),
             controller = state.stackController,
+            swipeEnabled = state.artSwipe,
+            onDoubleTap = LocalHeartFlight.current?.takeIf { state.doubleTapLike }?.let { flight -> flight::launch },
             size = size,
             onNext = onSwipeNext,
             onPrevious = onSwipePrevious,
@@ -927,7 +1030,7 @@ private fun V8MetadataActions(
     ) {
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             val swipe = LocalArtSwipe.current
             SwipeCrossfade(current = state.title, target = swipe?.targetTitle) { text, fade ->
@@ -985,13 +1088,19 @@ private fun V8MetadataActions(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            V8ActionButton(
-                iconRes = R.drawable.immersive_more_vert,
-                contentDescription = "More options",
-                containerColor = Foreground.copy(alpha = 0.16f),
-                iconSize = 24.dp,
-                onClick = actions.onMenuClick,
-            )
+            val flight = LocalHeartFlight.current
+            // Where a double-tap heart flies to when there's no like button in the bottom bar.
+            Box(
+                if (flight != null) Modifier.onGloballyPositioned { flight.menuCenter = it.boundsInRoot().center } else Modifier,
+            ) {
+                V8ActionButton(
+                    iconRes = R.drawable.immersive_more_vert,
+                    contentDescription = "More options",
+                    containerColor = Foreground.copy(alpha = 0.16f),
+                    iconSize = 22.dp,
+                    onClick = actions.onMenuClick,
+                )
+            }
         }
     }
 }
@@ -1004,23 +1113,27 @@ private fun V8ActionButton(
     iconSize: Dp,
     onClick: () -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = containerColor,
-        contentColor = Foreground,
-        modifier = Modifier.size(48.dp),
-    ) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center,
+    // No 48dp touch-target padding: it would inset the circle, and its right edge has to line
+    // up with the content edge (the same inset as the title on the left).
+    CompositionLocalProvider(androidx.compose.material3.LocalMinimumInteractiveComponentSize provides 0.dp) {
+        Surface(
+            onClick = onClick,
+            shape = CircleShape,
+            color = containerColor,
+            contentColor = Foreground,
+            modifier = Modifier.size(40.dp),
         ) {
-            Icon(
-                painter = painterResource(iconRes),
-                contentDescription = contentDescription,
-                tint = Foreground,
-                modifier = Modifier.size(iconSize),
-            )
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = contentDescription,
+                    tint = Foreground,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
         }
     }
 }
@@ -1034,14 +1147,20 @@ private fun V8PlaybackProgress(
     val safeDuration = if (state.duration <= 0L) 0f else state.duration.toFloat()
     val shownPosition = state.sliderPosition ?: state.position
     val safeValue = shownPosition.toFloat().coerceIn(0f, safeDuration.coerceAtLeast(0f))
+    val safeBuffered = state.buffered.toFloat().coerceIn(0f, safeDuration.coerceAtLeast(0f))
 
     Column(modifier = Modifier.fillMaxWidth()) {
         V8FlatSlider(
             value = safeValue,
             valueRange = 0f..safeDuration.coerceAtLeast(0f),
-            activeColor = Foreground.copy(alpha = 0.88f),
-            inactiveColor = Foreground.copy(alpha = 0.32f),
-            trackHeight = 9.dp,
+            activeColor = Foreground,
+            inactiveColor = Foreground.copy(alpha = 0.2f),
+            bufferedValue = safeBuffered,
+            // Drawn over the unplayed track: together they come to about 0.3 alpha.
+            bufferedColor = Foreground.copy(alpha = 0.12f),
+            trackHeight = state.sliderThickness.dp,
+            style = state.sliderStyle,
+            playing = state.isPlaying,
             onValueChange = { actions.onSliderValueChange(it.toLong()) },
             onValueChangeFinished = actions.onSliderValueChangeFinished,
             enabled = safeDuration > 0f,
@@ -1055,7 +1174,7 @@ private fun V8PlaybackProgress(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp)
+                        .padding(top = 6.dp)
                         .height(24.dp),
             ) {
                 V8TimeLabels(state = state, modifier = Modifier.align(Alignment.Center))
@@ -1099,7 +1218,7 @@ private fun V8TimeLabels(
 }
 
 @Composable
-private fun V8QualityChip(
+internal fun V8QualityChip(
     label: String,
     modifier: Modifier = Modifier,
     height: Dp? = null,
@@ -1142,12 +1261,13 @@ private fun V8QualityChip(
 private fun V8TransportControls(
     state: V8State,
     actions: V8Actions,
+    modifier: Modifier = Modifier.offset(y = 4.dp),
 ) {
     val haptic = LocalHapticFeedback.current
 
     Row(
         // Nudged down a little so the buttons sit centred in the space they're given.
-        modifier = Modifier.fillMaxWidth().offset(y = 4.dp),
+        modifier = Modifier.fillMaxWidth().then(modifier),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
@@ -1168,6 +1288,7 @@ private fun V8TransportControls(
             isEnded = state.isEnded,
             isPlaying = state.isPlaying,
             onClick = actions.onPlayPauseClick,
+            style = state.playButton,
         )
 
         V8TransportButton(
@@ -1184,7 +1305,15 @@ private fun V8TransportControls(
     }
 }
 
-/** The play/pause button from V8TransportControls: 72dp touch target, 52dp icon, wavy spinner. */
+/**
+ * The play/pause button from V8TransportControls, in the style picked in Appearance settings:
+ *  - Icon: just the icon, 72dp touch target, 52dp icon.
+ *  - Filled: an 80dp filled button, a circle when paused that eases into a rounded square
+ *    while playing.
+ *  - Icon + text: a wide filled button reading Play (fully rounded) or Pause (rounded corners),
+ *    the same width either way.
+ * A wavy spinner stands in for the icon while the song loads.
+ */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun V8PlayButton(
@@ -1192,29 +1321,84 @@ internal fun V8PlayButton(
     isEnded: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit,
+    style: com.ruskcoder.wavemusic.data.PlayButtonStyle = com.ruskcoder.wavemusic.data.PlayButtonStyle.Icon,
 ) {
     val haptic = LocalHapticFeedback.current
+    val filled = style != com.ruskcoder.wavemusic.data.PlayButtonStyle.Icon
+    val wide = style == com.ruskcoder.wavemusic.data.PlayButtonStyle.IconText
+    val size = when (style) {
+        com.ruskcoder.wavemusic.data.PlayButtonStyle.Icon -> androidx.compose.ui.unit.DpSize(72.dp, 72.dp)
+        com.ruskcoder.wavemusic.data.PlayButtonStyle.Filled -> androidx.compose.ui.unit.DpSize(68.dp, 68.dp)
+        com.ruskcoder.wavemusic.data.PlayButtonStyle.IconText -> androidx.compose.ui.unit.DpSize(168.dp, 64.dp)
+    }
+    // Paused it's fully round; playing, its corners ease in to a rounded square/rectangle.
+    val roundedCorner = if (wide) 18.dp else 20.dp
+    val corner by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (filled && isPlaying) roundedCorner else size.height / 2,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
+        label = "playCorner",
+    )
+    val content = if (filled) Color.Black else Foreground
     Surface(
         onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             onClick()
         },
-        shape = CircleShape,
-        color = Color.Transparent,
-        contentColor = Foreground,
-        modifier = Modifier.size(72.dp),
+        shape = if (filled) RoundedCornerShape(corner) else CircleShape,
+        color = if (filled) Foreground else Color.Transparent,
+        contentColor = content,
+        modifier = Modifier
+            .size(size)
+            .then(
+                LocalPreviewPlayBounds.current?.let { report ->
+                    Modifier.onGloballyPositioned { report(it.boundsInRoot()) }
+                } ?: Modifier,
+            ),
     ) {
-        Box(
+        Row(
             modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center,
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            val iconSize = when (style) {
+                com.ruskcoder.wavemusic.data.PlayButtonStyle.Icon -> 52.dp
+                com.ruskcoder.wavemusic.data.PlayButtonStyle.Filled -> 34.dp
+                com.ruskcoder.wavemusic.data.PlayButtonStyle.IconText -> 28.dp
+            }
             if (isLoading) {
                 CircularWavyProgressIndicator(
-                    modifier = Modifier.size(44.dp),
-                    color = Foreground,
+                    modifier = Modifier.size(iconSize * 0.85f),
+                    color = content,
                 )
             } else {
-                PlayPauseIcon(isPlaying = isPlaying, isEnded = isEnded, tint = Foreground, size = 52.dp)
+                PlayPauseIcon(isPlaying = isPlaying, isEnded = isEnded, tint = content, size = iconSize)
+            }
+            if (wide) {
+                Spacer(Modifier.width(10.dp))
+                // The label's width eases between words, so the icon beside it glides over
+                // instead of jumping.
+                androidx.compose.animation.AnimatedContent(
+                    targetState = when {
+                        isEnded -> "Replay"
+                        isPlaying -> "Pause"
+                        else -> "Play"
+                    },
+                    transitionSpec = {
+                        (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)) togetherWith
+                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)))
+                            .using(androidx.compose.animation.SizeTransform(clip = false) { _, _ -> spring(dampingRatio = 1f, stiffness = 600f) })
+                    },
+                    contentAlignment = Alignment.CenterStart,
+                    label = "playLabel",
+                ) { label ->
+                    Text(
+                        text = label,
+                        style = TitleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = content,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
@@ -1252,8 +1436,12 @@ private fun V8TransportButton(
     }
 }
 
-/** ArchiveTune's V8FlatSlider: a Material 3 slider with no thumb and its PlayerSliderTrack. */
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * ArchiveTune's V8FlatSlider: a Material 3 slider with no thumb and its PlayerSliderTrack. The
+ * wavy style instead draws Material's wavy line with Material's line-shaped handle, its height
+ * following [trackHeight].
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun V8FlatSlider(
     value: Float,
@@ -1265,14 +1453,21 @@ internal fun V8FlatSlider(
     onValueChangeFinished: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    bufferedValue: Float? = null,
+    bufferedColor: Color = Color.Transparent,
+    style: PlayerSliderStyle = PlayerSliderStyle.Flat,
+    /** The wavy style's wave moves while playing and holds still when paused. */
+    playing: Boolean = true,
 ) {
     val safeEnd = valueRange.endInclusive.coerceAtLeast(valueRange.start + 1f)
     val safeRange = valueRange.start..safeEnd
+    val wavy = style == PlayerSliderStyle.Wavy
     val colors =
         SliderDefaults.colors(
             activeTrackColor = activeColor,
             activeTickColor = activeColor,
             thumbColor = Color.Transparent,
+            disabledThumbColor = Color.Transparent,
             inactiveTrackColor = inactiveColor,
         )
     val sliderState =
@@ -1280,6 +1475,11 @@ internal fun V8FlatSlider(
             value = value.coerceIn(safeRange),
             valueRange = safeRange,
         )
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val bufferedFraction = bufferedValue?.let { calcFraction(safeRange.start, safeRange.endInclusive, it) } ?: 0f
+    // The wave's height, crest to trough plus the line, from the thickness. The handle stands
+    // a little taller than the wave.
+    val waveBand = trackHeight * 2 + 4.dp
 
     Slider(
         state = sliderState,
@@ -1290,16 +1490,116 @@ internal fun V8FlatSlider(
         onValueChangeFinished = onValueChangeFinished,
         enabled = enabled,
         colors = colors,
+        interactionSource = interaction,
+        // The wavy style draws its handle as part of the track, in the track's own colour.
         thumb = { Spacer(modifier = Modifier.size(0.dp)) },
         track = { sliderState ->
-            PlayerSliderTrack(
-                sliderState = sliderState,
-                colors = colors,
-                trackHeight = trackHeight,
-            )
+            if (wavy) {
+                WavyTrack(
+                    sliderState = sliderState,
+                    trackHeight = trackHeight,
+                    band = waveBand,
+                    activeColor = activeColor,
+                    inactiveColor = inactiveColor,
+                    bufferedFraction = bufferedFraction,
+                    bufferedColor = bufferedColor,
+                    playing = playing,
+                )
+            } else {
+                PlayerSliderTrack(
+                    sliderState = sliderState,
+                    colors = colors,
+                    trackHeight = trackHeight,
+                    bufferedFraction = bufferedFraction,
+                    bufferedColor = bufferedColor,
+                    style = style,
+                )
+            }
         },
         modifier = modifier.height(30.dp),
     )
+}
+
+/**
+ * The wavy style's track, all drawn in one canvas so every part shares one line thickness: a
+ * sine wave in [activeColor] up to the handle, the handle as an upright line in the same colour
+ * and thickness, then the straight rest of the track with the buffered stretch over it, the
+ * lines meeting the handle with no gap. The wave drifts along while [playing]; paused, it stops
+ * and settles into a straight line.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WavyTrack(
+    sliderState: SliderState,
+    trackHeight: Dp,
+    band: Dp,
+    activeColor: Color,
+    inactiveColor: Color,
+    bufferedFraction: Float,
+    bufferedColor: Color,
+    playing: Boolean,
+) {
+    val range = sliderState.trackRange
+    val fraction = calcFraction(range.start, range.endInclusive, sliderState.value.coerceIn(range.start, range.endInclusive))
+    val wavelength = 26.dp + trackHeight * 2
+    // Distance travelled by the wave, in wavelengths; one wavelength a second while playing.
+    val phase = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    LaunchedEffect(playing) {
+        if (!playing) return@LaunchedEffect
+        var last = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { now ->
+                phase.floatValue = (phase.floatValue + (now - last) / 1_000_000_000f) % 1f
+                last = now
+            }
+        }
+    }
+    val settle by animateFloatAsState(
+        targetValue = if (playing) 1f else 0f,
+        animationSpec = spring(dampingRatio = 1f, stiffness = Spring.StiffnessLow),
+        label = "waveAmplitude",
+    )
+    val path = remember { androidx.compose.ui.graphics.Path() }
+    Canvas(Modifier.fillMaxWidth().height(band)) {
+        val stroke = trackHeight.toPx()
+        val cy = size.height / 2f
+        val amp = (size.height - stroke) / 2f * settle
+        val lambda = wavelength.toPx()
+        val head = size.width * fraction
+        val handleHalf = cy + 3.dp.toPx()
+
+        // The rest of the track, then however much of it is loaded, from the same point.
+        val restFrom = head
+        if (restFrom < size.width) {
+            drawLine(inactiveColor, Offset(restFrom, cy), Offset(size.width, cy), stroke, StrokeCap.Round)
+            val loaded = size.width * bufferedFraction
+            if (loaded > restFrom && bufferedColor.alpha > 0f) {
+                drawLine(bufferedColor, Offset(restFrom, cy), Offset(loaded, cy), stroke, StrokeCap.Round)
+            }
+        }
+
+        // The wave, from the start right up to the handle.
+        val waveTo = head
+        if (waveTo > 0f) {
+            path.reset()
+            val shift = phase.floatValue * lambda
+            val step = 2.dp.toPx()
+            var x = 0f
+            path.moveTo(0f, cy + amp * kotlin.math.sin(2f * Math.PI.toFloat() * (x - shift) / lambda))
+            while (x < waveTo) {
+                x = (x + step).coerceAtMost(waveTo)
+                path.lineTo(x, cy + amp * kotlin.math.sin(2f * Math.PI.toFloat() * (x - shift) / lambda))
+            }
+            drawPath(
+                path,
+                activeColor,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round),
+            )
+        }
+
+        // The handle: an upright line, a touch taller than the wave.
+        drawLine(activeColor, Offset(head, cy - handleHalf + stroke / 2f), Offset(head, cy + handleHalf - stroke / 2f), stroke, StrokeCap.Round)
+    }
 }
 
 // ArchiveTune's ui/component/PlayerSlider.kt.
@@ -1332,6 +1632,9 @@ private fun PlayerSliderTrack(
     modifier: Modifier = Modifier,
     colors: SliderColors = SliderDefaults.colors(),
     trackHeight: Dp = 10.dp,
+    bufferedFraction: Float = 0f,
+    bufferedColor: Color = Color.Transparent,
+    style: PlayerSliderStyle = PlayerSliderStyle.Flat,
 ) {
     val inactiveTrackColor = colors.inactiveTrackColor
     val activeTrackColor = colors.activeTrackColor
@@ -1343,21 +1646,51 @@ private fun PlayerSliderTrack(
             .fillMaxWidth()
             .height(trackHeight),
     ) {
-        drawTrack(
-            stepsToTickFractions(sliderState.steps),
-            0f,
+        val fraction =
             calcFraction(
                 valueRange.start,
                 valueRange.endInclusive,
                 sliderState.value.coerceIn(valueRange.start, valueRange.endInclusive),
-            ),
-            inactiveTrackColor,
-            activeTrackColor,
-            inactiveTickColor,
-            activeTickColor,
-            trackHeight,
-        )
+            )
+        when (style) {
+            PlayerSliderStyle.Flat ->
+                drawTrack(
+                    stepsToTickFractions(sliderState.steps),
+                    0f,
+                    fraction,
+                    inactiveTrackColor,
+                    activeTrackColor,
+                    inactiveTickColor,
+                    activeTickColor,
+                    trackHeight,
+                    bufferedFraction,
+                    bufferedColor,
+                )
+            PlayerSliderStyle.Wavy, PlayerSliderStyle.Classic ->
+                drawClassicTrack(fraction, bufferedFraction, inactiveTrackColor, bufferedColor, activeTrackColor, trackHeight)
+        }
     }
+}
+
+/** A plain track with a round thumb at the position. */
+private fun DrawScope.drawClassicTrack(
+    fraction: Float,
+    bufferedFraction: Float,
+    inactiveColor: Color,
+    bufferedColor: Color,
+    activeColor: Color,
+    trackHeight: Dp,
+) {
+    val stroke = trackHeight.toPx()
+    val cy = center.y
+    val x = size.width * fraction
+    drawLine(inactiveColor, Offset(0f, cy), Offset(size.width, cy), stroke, StrokeCap.Round)
+    if (bufferedFraction > 0f && bufferedColor.alpha > 0f) {
+        drawLine(bufferedColor, Offset(0f, cy), Offset(size.width * bufferedFraction, cy), stroke, StrokeCap.Round)
+    }
+    drawLine(activeColor, Offset(0f, cy), Offset(x, cy), stroke, StrokeCap.Round)
+    val radius = maxOf(8.dp.toPx(), stroke / 2f + 4.dp.toPx())
+    drawCircle(Foreground, radius, Offset(x, cy))
 }
 
 private fun DrawScope.drawTrack(
@@ -1369,6 +1702,8 @@ private fun DrawScope.drawTrack(
     inactiveTickColor: Color,
     activeTickColor: Color,
     trackHeight: Dp = 2.dp,
+    bufferedFraction: Float = 0f,
+    bufferedColor: Color = Color.Transparent,
 ) {
     val isRtl = layoutDirection == LayoutDirection.Rtl
     val sliderLeft = Offset(0f, center.y)
@@ -1384,6 +1719,15 @@ private fun DrawScope.drawTrack(
         trackStrokeWidth,
         StrokeCap.Round,
     )
+    if (bufferedFraction > 0f && bufferedColor.alpha > 0f) {
+        drawLine(
+            bufferedColor,
+            sliderStart,
+            Offset(sliderStart.x + (sliderEnd.x - sliderStart.x) * bufferedFraction, center.y),
+            trackStrokeWidth,
+            StrokeCap.Round,
+        )
+    }
     val sliderValueEnd =
         Offset(
             sliderStart.x +
@@ -1442,6 +1786,8 @@ private fun QueueCollapsedContentV8(
     onDeviceClick: () -> Unit,
     device: OutputDevice,
     modifier: Modifier = Modifier,
+    /** Three icon buttons on the left instead of the loop pill. */
+    buttons: List<com.ruskcoder.wavemusic.data.FooterButton>? = null,
 ) {
     val queue = LocalQueue.current
     Row(
@@ -1451,7 +1797,38 @@ private fun QueueCollapsedContentV8(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp),
     ) {
-        LoopPill()
+        if (buttons == null) {
+            LoopPill()
+        } else {
+            Row(
+                modifier = Modifier.width(FooterPillWidth),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // One group: round on the outside, tighter corners where the buttons meet.
+                val outer = 18.dp
+                val inner = 6.dp
+                buttons.take(3).forEachIndexed { i, b ->
+                    val shape = when (i) {
+                        0 -> RoundedCornerShape(topStart = outer, bottomStart = outer, topEnd = inner, bottomEnd = inner)
+                        2 -> RoundedCornerShape(topStart = inner, bottomStart = inner, topEnd = outer, bottomEnd = outer)
+                        else -> RoundedCornerShape(inner)
+                    }
+                    FooterIconButton(
+                        b,
+                        shape = shape,
+                        // The end buttons' icons sit 2dp in toward the middle.
+                        iconShift = when (i) {
+                            0 -> 2.dp
+                            2 -> (-2).dp
+                            else -> 0.dp
+                        },
+                        onShowLyrics = onShowLyrics,
+                        onExpandQueue = onExpandQueue,
+                    )
+                }
+            }
+        }
 
         Box(
             contentAlignment = Alignment.Center,
@@ -1474,6 +1851,182 @@ private fun QueueCollapsedContentV8(
 }
 
 private val FooterPillWidth = 112.dp
+
+/** A bottom bar button's icon (the off state, for the ones that switch). */
+internal val com.ruskcoder.wavemusic.data.FooterButton.icon: Int
+    get() = when (this) {
+        com.ruskcoder.wavemusic.data.FooterButton.Shuffle -> com.ruskcoder.wavemusic.ui.components.Icons.Shuffle
+        com.ruskcoder.wavemusic.data.FooterButton.Radio -> com.ruskcoder.wavemusic.ui.components.Icons.Radio
+        com.ruskcoder.wavemusic.data.FooterButton.Like -> com.ruskcoder.wavemusic.ui.components.Icons.Heart
+        com.ruskcoder.wavemusic.data.FooterButton.Loop -> com.composables.icons.lucide.R.drawable.lucide_ic_repeat
+        com.ruskcoder.wavemusic.data.FooterButton.SleepTimer -> com.ruskcoder.wavemusic.ui.components.Icons.Timer
+        com.ruskcoder.wavemusic.data.FooterButton.Lyrics -> R.drawable.immersive_lyrics
+        com.ruskcoder.wavemusic.data.FooterButton.Queue -> com.ruskcoder.wavemusic.ui.components.Icons.Queue
+    }
+
+/** One of the bottom bar's three left buttons: a 36dp circle, the same tint as the pills. */
+@Composable
+private fun FooterIconButton(
+    button: com.ruskcoder.wavemusic.data.FooterButton,
+    shape: androidx.compose.ui.graphics.Shape,
+    iconShift: Dp,
+    onShowLyrics: () -> Unit,
+    onExpandQueue: () -> Unit,
+) {
+    val app = LocalApp.current
+    val player = app.player
+    val dim = Color.White.copy(alpha = 0.5f)
+    fun currentSong(): com.ruskcoder.wavemusic.data.Song? {
+        val q = player.queueState.value
+        return q.songs.getOrNull(q.index)?.takeIf { it.videoId == player.ui.value.currentId }
+    }
+    var icon = button.icon
+    var tint = Color.White
+    var modifier: Modifier = Modifier
+    val onClick: () -> Unit
+    when (button) {
+        com.ruskcoder.wavemusic.data.FooterButton.Shuffle -> {
+            val on by player.shuffled.collectAsStateWithLifecycle()
+            if (!on) tint = dim
+            onClick = player::toggleShuffle
+        }
+        com.ruskcoder.wavemusic.data.FooterButton.Radio -> onClick = { currentSong()?.let(player::startRadio) }
+        com.ruskcoder.wavemusic.data.FooterButton.Like -> {
+            val likes by app.wave.likes.state.collectAsStateWithLifecycle()
+            val ui by player.ui.collectAsStateWithLifecycle()
+            val liked = ui.currentId != null && ui.currentId in likes.ids
+            if (liked) {
+                icon = com.ruskcoder.wavemusic.ui.components.Icons.HeartFilled
+                tint = LikeRed
+            }
+            onClick = { currentSong()?.let(app::toggleLike) }
+            // A double-tap heart flies here instead of to the menu button.
+            val flight = LocalHeartFlight.current
+            if (flight != null) {
+                androidx.compose.runtime.DisposableEffect(flight) { onDispose { flight.heartCenter = null } }
+                modifier = Modifier.onGloballyPositioned { flight.heartCenter = it.boundsInRoot().center }
+            }
+        }
+        com.ruskcoder.wavemusic.data.FooterButton.Loop -> {
+            val mode by player.loopMode.collectAsStateWithLifecycle()
+            if (mode == LoopMode.Off) tint = dim
+            if (mode == LoopMode.One) icon = com.composables.icons.lucide.R.drawable.lucide_ic_repeat_1
+            onClick = player::cycleLoop
+        }
+        com.ruskcoder.wavemusic.data.FooterButton.SleepTimer -> {
+            val timer by player.sleepTimer.collectAsStateWithLifecycle()
+            if (timer == null) tint = dim
+            onClick = { app.showSleepTimer() }
+        }
+        com.ruskcoder.wavemusic.data.FooterButton.Lyrics -> onClick = onShowLyrics
+        com.ruskcoder.wavemusic.data.FooterButton.Queue -> onClick = onExpandQueue
+    }
+    Surface(
+        onClick = onClick,
+        shape = shape,
+        color = Color.White.copy(alpha = 0.08f),
+        contentColor = Color.White,
+        modifier = modifier.size(36.dp),
+    ) {
+        Box(Modifier.offset(x = iconShift), contentAlignment = Alignment.Center) {
+            // Switching state (a like, or the song changing to one with another state) fades.
+            val shownTint by androidx.compose.animation.animateColorAsState(tint, androidx.compose.animation.core.tween(320), label = "footerTint")
+            androidx.compose.animation.Crossfade(icon, animationSpec = androidx.compose.animation.core.tween(320), label = "footerIcon") { i ->
+                Icon(painter = painterResource(i), contentDescription = button.label, tint = shownTint, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+private val LikeRed = Color(0xFFFF3B5C)
+
+/**
+ * Double tap to like: [launch] likes the song and sends a red heart up from where the finger
+ * was, which then flies to the like button (or the menu button) and fades out on the way.
+ */
+@androidx.compose.runtime.Stable
+internal class HeartFlight {
+    var menuCenter: Offset = Offset.Unspecified
+    var heartCenter: Offset? = null
+    var onLike: () -> Unit = {}
+    val bursts = androidx.compose.runtime.mutableStateListOf<HeartBurst>()
+    private var nextId = 0L
+
+    fun launch(at: Offset) {
+        onLike()
+        bursts += HeartBurst(nextId++, at, heartCenter ?: menuCenter)
+    }
+}
+
+internal class HeartBurst(val id: Long, val from: Offset, val to: Offset)
+
+internal val LocalHeartFlight = androidx.compose.runtime.staticCompositionLocalOf<HeartFlight?> { null }
+
+/** Draws [flight]'s hearts. Draws only: touches pass straight through. */
+@Composable
+private fun HeartBursts(flight: HeartFlight) {
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    val heart = painterResource(com.ruskcoder.wavemusic.ui.components.Icons.HeartFilled)
+    val filter = remember { androidx.compose.ui.graphics.ColorFilter.tint(LikeRed) }
+    Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.boundsInRoot().topLeft }) {
+        flight.bursts.forEach { burst ->
+            androidx.compose.runtime.key(burst.id) {
+                val pop = remember { androidx.compose.animation.core.Animatable(0f) }
+                val fly = remember { androidx.compose.animation.core.Animatable(0f) }
+                LaunchedEffect(Unit) {
+                    // Pops up with a little bounce, holds a moment, then flies off.
+                    pop.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 520f))
+                    delay(140)
+                    fly.animateTo(1f, androidx.compose.animation.core.tween(560, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                    flight.bursts.remove(burst)
+                }
+                Canvas(Modifier.fillMaxSize()) {
+                    val side = 96.dp.toPx()
+                    val f = fly.value
+                    val to = if (burst.to.isSpecified) burst.to else burst.from
+                    val c = androidx.compose.ui.geometry.lerp(burst.from, to, f) - origin
+                    val s = pop.value * (1f - 0.75f * f)
+                    translate(c.x - side / 2f, c.y - side / 2f) {
+                        scale(s, Offset(side / 2f, side / 2f)) {
+                            with(heart) {
+                                draw(androidx.compose.ui.geometry.Size(side, side), alpha = (1f - f).coerceIn(0f, 1f), colorFilter = filter)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The seek bar on its own for settings: [style] and [thickness] at 33% played and 60% loaded,
+ * switching between playing and paused every 3 seconds.
+ */
+@Composable
+internal fun SeekBarPreview(style: PlayerSliderStyle, thickness: Int, color: Color, modifier: Modifier = Modifier) {
+    var playing by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(3_000)
+            playing = !playing
+        }
+    }
+    V8FlatSlider(
+        value = 0.33f,
+        valueRange = 0f..1f,
+        activeColor = color,
+        inactiveColor = color.copy(alpha = 0.2f),
+        trackHeight = thickness.dp,
+        onValueChange = {},
+        onValueChangeFinished = {},
+        modifier = modifier,
+        bufferedValue = 0.6f,
+        bufferedColor = color.copy(alpha = 0.12f),
+        style = style,
+        playing = playing,
+    )
+}
 
 /** Cycles No Loop (dim) → List → Single (the repeat-one icon). Same width as the lyrics pill. */
 @Composable
@@ -1713,3 +2266,144 @@ private fun Modifier.queueSwipe(queue: QueueController?, onTap: (() -> Unit)? = 
                         }
     }
 }
+
+// ---- Settings preview -------------------------------------------------------------------------
+
+/**
+ * Appearance settings' live preview of the player: the whole player screen as it would look with
+ * [style], [thickness] and [background], laid out at the phone's own size and scaled down to fit,
+ * so it keeps the screen's shape. It shows the playing song, and doesn't respond to touch.
+ */
+@Composable
+internal fun PlayerAppearancePreview(
+    ui: UiState,
+    settings: com.ruskcoder.wavemusic.data.SpeedSettings,
+    playing: Boolean,
+    onTogglePlay: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+    val screenW = with(density) { window.width.toDp() }.coerceAtLeast(1.dp)
+    val screenH = with(density) { window.height.toDp() }.coerceAtLeast(1.dp)
+    val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    var playBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
+    val reportPlay = remember { { r: androidx.compose.ui.geometry.Rect -> playBounds = r } }
+    val duration = ui.durationMs.takeIf { it > 0 } ?: 213_000L
+    val stackController = remember { ArtworkStackController() }
+    val art = ui.artworkUrl
+    val state = V8State(
+        isVideo = false,
+        videoOn = false,
+        videoLoading = false,
+        videoPlayer = null,
+        videoAspect = 16f / 9f,
+        title = ui.title ?: "Song title",
+        artists = ui.artist ?: "Artist",
+        subtitle = ui.queueName ?: "Playlist",
+        artworkUrl = art,
+        isEnded = false,
+        // Pretend playback, toggled by the preview's own play button.
+        isPlaying = playing,
+        isLoading = false,
+        canSkipPrevious = true,
+        canSkipNext = true,
+        sliderPosition = null,
+        position = (duration * 0.33f).toLong(),
+        buffered = (duration * 0.6f).toLong(),
+        duration = duration,
+        // An example badge when the song's codec isn't known yet.
+        codecLabel = (ui.codec?.let(::codecLabel)?.let { if (ui.kbps > 0) "$it · ${ui.kbps}" else it } ?: "OPUS · 160")
+            .takeIf { settings.showQualityBadge },
+        stackCurrent = StackCard("preview", art),
+        stackPrevious = null,
+        stackNext = emptyList(),
+        stackController = stackController,
+        sliderStyle = settings.playerSlider,
+        sliderThickness = settings.playerSliderThickness,
+        showHeader = settings.playerHeader,
+        artSwipe = false,
+        playButton = settings.playButton,
+    )
+    val actions = V8Actions(
+        onMenuClick = {},
+        onArtistClick = {},
+        onPreviousClick = {},
+        onNextClick = {},
+        onPlayPauseClick = {},
+        onSliderValueChange = {},
+        onSliderValueChangeFinished = {},
+        onVideoToggle = {},
+        onFullscreen = {},
+        onSwipeNext = {},
+        onSwipePrevious = {},
+    )
+    BoxWithConstraints(
+        modifier
+            .aspectRatio(screenW / screenH)
+            .clip(RoundedCornerShape(24.dp)),
+    ) {
+        val scale = maxWidth / screenW
+        Box(
+            Modifier.layout { measurable, constraints ->
+                val placeable = measurable.measure(
+                    androidx.compose.ui.unit.Constraints.fixed(screenW.roundToPx(), screenH.roundToPx()),
+                )
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    placeable.placeWithLayer(0, 0) {
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                    }
+                }
+            },
+        ) {
+            FullPlayerBackground(ui, settings)
+            CompositionLocalProvider(
+                LocalTextStyle provides BodyLarge,
+                LocalContentColor provides Foreground,
+                LocalPreviewPlayBounds provides reportPlay,
+            ) {
+                V8PortraitContent(
+                    state,
+                    actions,
+                    Modifier
+                        .fillMaxSize()
+                        .padding(bottom = FooterPeekHeight + navBar)
+                        .padding(top = statusBar),
+                )
+                QueueCollapsedContentV8(
+                    onExpandQueue = {},
+                    onShowLyrics = {},
+                    onDeviceClick = {},
+                    device = rememberOutputDevice(),
+                    buttons = settings.footerButtons.takeIf { settings.footerThree },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .height(FooterPeekHeight + navBar)
+                        .padding(bottom = navBar),
+                )
+            }
+        }
+        // Over everything: takes every touch, so only the play button does anything (and it
+        // only flips the preview between playing and paused). The page still scrolls under a drag.
+        val tapToggle by androidx.compose.runtime.rememberUpdatedState(onTogglePlay)
+        Box(
+            Modifier
+                .matchParentSize()
+                .onGloballyPositioned { overlayOrigin = it.boundsInRoot().topLeft }
+                .pointerInput(Unit) {
+                    detectTapGestures { tap ->
+                        if (playBounds.contains(tap + overlayOrigin)) tapToggle()
+                    }
+                },
+        )
+    }
+}
+
+/** In the settings preview, where its play button is on screen, so a tap there can reach it. */
+internal val LocalPreviewPlayBounds =
+    androidx.compose.runtime.staticCompositionLocalOf<((androidx.compose.ui.geometry.Rect) -> Unit)?> { null }

@@ -176,6 +176,8 @@ fun PlayerSheet(
     onDismiss: () -> Unit = {},
     /** 0..1 as the collapsed pill is pulled down to dismiss (the song fades out with it). */
     onDismissProgress: (Float) -> Unit = {},
+    /** Corner radius of the collapsed pill (a full pill by default). */
+    collapsedRadius: Dp = MiniPlayerHeight / 2,
     background: @Composable BoxScope.() -> Unit,
     collapsedContent: @Composable BoxScope.() -> Unit,
     content: @Composable BoxScope.() -> Unit,
@@ -265,7 +267,7 @@ fun PlayerSheet(
             .graphicsLayer {
                 // Reading progress here keeps the morph in the draw phase: no relayout per frame.
                 // A new shape each frame, so the layer sees the outline changed.
-                shape = SheetShape(state.progress)
+                shape = SheetShape(state.progress, collapsedRadius)
                 clip = true
             },
     ) {
@@ -303,13 +305,13 @@ fun PlayerSheet(
 }
 
 /** Rounded rect that grows from the mini player pill to the full screen as progress goes 0 → 1. */
-private class SheetShape(private val progress: Float) : Shape {
+private class SheetShape(private val progress: Float, private val collapsedRadius: Dp) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
         val p = progress
         val side = with(density) { lerp(MiniPlayerMargin, 0.dp, p).toPx() }
         val collapsedHeight = with(density) { MiniPlayerHeight.toPx() }
         val height = lerp(collapsedHeight, size.height, p)
-        val radius = with(density) { lerp(MiniPlayerHeight / 2, 0.dp, p).toPx() }
+        val radius = with(density) { lerp(collapsedRadius, 0.dp, p).toPx() }
         return Outline.Rounded(
             RoundRect(
                 left = side,

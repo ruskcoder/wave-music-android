@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,12 +30,32 @@ import com.ruskcoder.wavemusic.ui.theme.LocalWaveColors
 /** The app background style as a row of three pills, styled like the accent picker. */
 @Composable
 fun BackgroundPicker(settings: SpeedSettings, onChange: ((SpeedSettings) -> SpeedSettings) -> Unit) {
+    val detail = backgroundDetail(settings.backgroundStyle)
+    BackgroundStylePanel(
+        title = "App Background",
+        detail = if (settings.backgroundStyle == BackgroundStyle.Solid) detail else "$detail Smoke when nothing's playing.",
+        selected = settings.backgroundStyle,
+        onSelect = { style -> onChange { it.copy(backgroundStyle = style) } },
+    )
+}
+
+/** What each background style shows. */
+internal fun backgroundDetail(style: BackgroundStyle): String = when (style) {
+    BackgroundStyle.Artwork -> "The cover of the song playing, blurred."
+    BackgroundStyle.Colors -> "Colors from the cover, drifting slowly."
+    BackgroundStyle.Solid -> "A plain background."
+}
+
+/** A background style picker on its own panel: a title, what it shows, the pills, then [footer]. */
+@Composable
+internal fun BackgroundStylePanel(
+    title: String,
+    detail: String?,
+    selected: BackgroundStyle,
+    onSelect: (BackgroundStyle) -> Unit,
+    footer: (@Composable () -> Unit)? = null,
+) {
     val colors = LocalWaveColors.current
-    val detail = when (settings.backgroundStyle) {
-        BackgroundStyle.Artwork -> "The cover of the song playing, blurred."
-        BackgroundStyle.Colors -> "Colors from the cover, drifting slowly."
-        BackgroundStyle.Solid -> "A plain background."
-    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -43,22 +64,20 @@ fun BackgroundPicker(settings: SpeedSettings, onChange: ((SpeedSettings) -> Spee
             .background(panelTint())
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
-        Text("Background", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = colors.content)
-        Text(
-            if (settings.backgroundStyle == BackgroundStyle.Solid) detail else "$detail Smoke when nothing's playing.",
-            fontSize = 13.sp,
-            color = colors.contentDim,
-        )
+        Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = colors.content)
+        if (detail != null) Text(detail, fontSize = 13.sp, color = colors.contentDim)
         Spacer(Modifier.height(14.dp))
         FillRow(spacing = 8.dp) {
             BackgroundStyle.entries.forEach { style ->
-                val selected = style == settings.backgroundStyle
+                val on = style == selected
+                val fill by androidx.compose.animation.animateColorAsState(if (on) colors.accent else colors.accentContainer, label = "pillFill")
+                val ink by androidx.compose.animation.animateColorAsState(if (on) colors.onAccent else colors.content, label = "pillInk")
                 Box(
                     Modifier
                         .height(44.dp)
                         .clip(CircleShape)
-                        .background(if (selected) colors.accent else colors.accentContainer)
-                        .clickable { onChange { it.copy(backgroundStyle = style) } }
+                        .background(fill)
+                        .clickable { onSelect(style) }
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -66,12 +85,16 @@ fun BackgroundPicker(settings: SpeedSettings, onChange: ((SpeedSettings) -> Spee
                         style.label,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (selected) colors.onAccent else colors.content,
+                        color = ink,
                         maxLines = 1,
                         softWrap = false,
                     )
                 }
             }
+        }
+        if (footer != null) {
+            Spacer(Modifier.height(12.dp))
+            footer()
         }
     }
 }
@@ -81,7 +104,7 @@ fun BackgroundPicker(settings: SpeedSettings, onChange: ((SpeedSettings) -> Spee
  * space is left is shared equally, so longer labels get wider buttons and nothing overflows.
  */
 @Composable
-private fun FillRow(spacing: Dp, content: @Composable () -> Unit) {
+internal fun FillRow(spacing: Dp, content: @Composable () -> Unit) {
     Layout(content = content, modifier = Modifier.fillMaxWidth()) { measurables, constraints ->
         val gap = spacing.roundToPx()
         val total = constraints.maxWidth - gap * (measurables.size - 1).coerceAtLeast(0)

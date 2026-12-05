@@ -18,6 +18,9 @@ data class SavedQueue(
     /** Where the current song was, if the saved position belongs to it. */
     val positionMs: Long,
     val durationMs: Long,
+    /** The current song's stream codec and bitrate when last played, for the player's badge. */
+    val codec: String? = null,
+    val kbps: Int = 0,
 )
 
 /**
@@ -66,11 +69,13 @@ class QueueStore(context: Context) {
         prefs.edit().putString(KEY_QUEUE, root.toString()).apply()
     }
 
-    fun savePosition(videoId: String, positionMs: Long, durationMs: Long) {
+    fun savePosition(videoId: String, positionMs: Long, durationMs: Long, codec: String? = null, kbps: Int = 0) {
         positionPrefs.edit()
             .putString(KEY_POS_ID, videoId)
             .putLong(KEY_POS, positionMs.coerceAtLeast(0))
             .putLong(KEY_DUR, durationMs.coerceAtLeast(0))
+            .putString(KEY_CODEC, codec)
+            .putInt(KEY_KBPS, kbps)
             .apply()
     }
 
@@ -90,6 +95,8 @@ class QueueStore(context: Context) {
             radioContinuation = root.optString("radio").takeIf { root.has("radio") && !root.isNull("radio") && it.isNotBlank() },
             positionMs = if (samePos) positionPrefs.getLong(KEY_POS, 0) else 0,
             durationMs = if (samePos) positionPrefs.getLong(KEY_DUR, 0) else 0,
+            codec = if (samePos) positionPrefs.getString(KEY_CODEC, null) else null,
+            kbps = if (samePos) positionPrefs.getInt(KEY_KBPS, 0) else 0,
         )
     }.getOrNull()
 
@@ -108,5 +115,7 @@ class QueueStore(context: Context) {
         const val KEY_POS_ID = "pos_id"
         const val KEY_POS = "pos"
         const val KEY_DUR = "dur"
+        const val KEY_CODEC = "codec"
+        const val KEY_KBPS = "kbps"
     }
 }

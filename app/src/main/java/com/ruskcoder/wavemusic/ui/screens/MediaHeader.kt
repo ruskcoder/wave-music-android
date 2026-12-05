@@ -359,7 +359,8 @@ fun BindBar(title: String, listState: LazyListState?, onMore: (() -> Unit)?, fad
     SideEffect {
         entry.title = title
         entry.onMore = onMore
-        if (listState == null) entry.barSolid = 1f
+        // No header: the shell fades the bar in from the page's own scroll.
+        entry.autoBar = listState == null
     }
     if (listState == null) return
     LaunchedEffect(listState, px) {

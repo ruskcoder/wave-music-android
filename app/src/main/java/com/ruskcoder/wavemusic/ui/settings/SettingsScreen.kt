@@ -77,7 +77,7 @@ import androidx.compose.runtime.setValue
 internal fun SettingsPage(title: String, contentPadding: PaddingValues, content: @Composable ColumnScope.() -> Unit) {
     val entry = LocalNavEntry.current
     val scroll = rememberScrollState()
-    val fade = with(androidx.compose.ui.platform.LocalDensity.current) { 120.dp.toPx() }
+    val fade = with(androidx.compose.ui.platform.LocalDensity.current) { 56.dp.toPx() }
     androidx.compose.runtime.SideEffect { entry?.title = title }
     androidx.compose.runtime.LaunchedEffect(scroll, entry) {
         androidx.compose.runtime.snapshotFlow { (scroll.value / fade).coerceIn(0f, 1f) }
@@ -260,6 +260,15 @@ fun AppearanceScreen(contentPadding: PaddingValues) {
     val settings by app.player.settings.collectAsStateWithLifecycle()
     val ui by app.player.ui.collectAsStateWithLifecycle()
     SettingsPage("Appearance", contentPadding) {
+        Text(
+            "Accent color",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = LocalWaveColors.current.accent,
+            modifier = Modifier.padding(start = 28.dp, bottom = 8.dp),
+        )
+        AccentPicker(settings = settings, hasArt = ui.artSeed != null, onChange = app.player::updateSettings)
+        Spacer(Modifier.height(22.dp))
         Group("Theme") {
             ToggleRow(
                 "Dark theme",
@@ -269,6 +278,27 @@ fun AppearanceScreen(contentPadding: PaddingValues) {
         }
         BackgroundPicker(settings = settings, onChange = app.player::updateSettings)
         Spacer(Modifier.height(22.dp))
+        Group("Player") {
+            ToggleRow(
+                "Animate play/pause icons",
+                settings.animatePlayPause,
+                icon = Icons.Play,
+            ) { on -> app.player.updateSettings { it.copy(animatePlayPause = on) } }
+            ToggleRow(
+                "Animate skip icon",
+                settings.animateSkip,
+                // The skip icon in the style the player shows.
+                icon = if (settings.classicSkipIcons) com.ruskcoder.wavemusic.R.drawable.classic_skip_next else com.ruskcoder.wavemusic.R.drawable.immersive_skip_next,
+            ) { on -> app.player.updateSettings { it.copy(animateSkip = on) } }
+            ToggleRow(
+                "Classic skip icon",
+                settings.classicSkipIcons,
+                icon = Icons.SkipForward,
+            ) { on -> app.player.updateSettings { it.copy(classicSkipIcons = on) } }
+            com.ruskcoder.wavemusic.ui.player.TransportIconsPreview()
+            SettingsRow("Player", Icons.Disc, chevron = true) { app.open(Route.PlayerAppearance) }
+            SettingsRow("Mini player", Icons.Music, chevron = true) { app.open(Route.MiniPlayerAppearance) }
+        }
         Group("Home and library") {
             ToggleRow(
                 "Moods & genres and Charts",
@@ -281,14 +311,6 @@ fun AppearanceScreen(contentPadding: PaddingValues) {
                 icon = Icons.Heart,
             ) { on -> app.player.updateSettings { it.copy(showLikedSongs = on) } }
         }
-        Text(
-            "Accent color",
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            color = LocalWaveColors.current.accent,
-            modifier = Modifier.padding(start = 28.dp, bottom = 8.dp),
-        )
-        AccentPicker(settings = settings, hasArt = ui.artSeed != null, onChange = app.player::updateSettings)
     }
 }
 

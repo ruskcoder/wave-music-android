@@ -159,7 +159,12 @@ private fun ArtLayer(url: String?) {
 
 /** Three soft blobs in the art's colours, drifting slowly around the screen. */
 @Composable
-private fun ColorsLayer(seed: Int?, dark: Int?, light: Int?) {
+internal fun ColorsLayer(seed: Int?, dark: Int?, light: Int?, stages: Int = 3, points: List<Int> = emptyList()) {
+    // Four or more stages: the artwork's own colours, each where it was taken from on the art.
+    if (stages >= 4 && points.size >= stages) {
+        SampledColorsLayer(points.take(stages))
+        return
+    }
     val fallback = Color(0xFF3A3A44)
     val c1 by animateColorAsState(seed?.let(::Color) ?: fallback, tween(900), label = "c1")
     val c2 by animateColorAsState((dark ?: seed)?.let(::Color) ?: fallback, tween(900), label = "c2")
@@ -189,6 +194,57 @@ private fun ColorsLayer(seed: Int?, dark: Int?, light: Int?) {
         }
         blob(c2, 0.8f + 0.15f * cos(phase), 0.75f + 0.1f * sin(phase), 0.9f)
         blob(c1, 0.2f + 0.15f * sin(phase), 0.15f + 0.1f * cos(phase), 0.85f)
-        blob(c3, 0.5f + 0.25f * cos(phase + 2f), 0.45f + 0.15f * sin(phase * 2f), 0.45f)
+        if (stages >= 3) blob(c3, 0.5f + 0.25f * cos(phase + 2f), 0.45f + 0.15f * sin(phase * 2f), 0.45f)
+        // More stages: patches of the colours mixed, drifting on their own paths.
+        if (stages >= 4) blob(androidx.compose.ui.graphics.lerp(c1, c3, 0.5f), 0.85f + 0.1f * sin(phase + 1f), 0.2f + 0.12f * cos(phase + 1f), 0.6f)
+        if (stages >= 5) blob(androidx.compose.ui.graphics.lerp(c2, c3, 0.5f), 0.15f + 0.1f * cos(phase + 3f), 0.8f + 0.1f * sin(phase + 3f), 0.6f)
+        if (stages >= 6) blob(androidx.compose.ui.graphics.lerp(c1, c2, 0.5f), 0.5f + 0.2f * sin(phase + 4f), 0.95f + 0.05f * cos(phase + 4f), 0.55f)
+    }
+}
+
+/**
+ * A gradient of [points] (colours sampled at [com.ruskcoder.wavemusic.ui.ArtSamplePoints]): each
+ * a soft patch at the place on the screen matching where it was on the art, over their average,
+ * drifting slowly.
+ */
+@Composable
+private fun SampledColorsLayer(points: List<Int>) {
+    val targets = points.map(::Color)
+    val animated = targets.mapIndexed { i, c -> animateColorAsState(c, tween(900), label = "p$i").value }
+    val phase by rememberInfiniteTransition(label = "drift").animateFloat(
+        initialValue = 0f,
+        targetValue = (2 * Math.PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(24_000, easing = LinearEasing), RepeatMode.Restart),
+        label = "phase",
+    )
+    val average = remember(animated) {
+        Color(
+            red = animated.map { it.red }.average().toFloat(),
+            green = animated.map { it.green }.average().toFloat(),
+            blue = animated.map { it.blue }.average().toFloat(),
+        )
+    }
+    Canvas(Modifier.fillMaxSize()) {
+        drawRect(average)
+        val w = size.width
+        val h = size.height
+        // Fewer, bigger patches for few stages; more stages, smaller and more exact.
+        val r = maxOf(w, h) * (1.05f / kotlin.math.sqrt(animated.size.toFloat()))
+        animated.forEachIndexed { i, color ->
+            val (fx, fy) = com.ruskcoder.wavemusic.ui.ArtSamplePoints[i]
+            val a = phase + i * 1.3f
+            val center = Offset((fx + 0.05f * cos(a)) * w, (fy + 0.04f * sin(a)) * h)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0f to color,
+                    0.45f to color.copy(alpha = 0.75f),
+                    1f to color.copy(alpha = 0f),
+                    center = center,
+                    radius = r,
+                ),
+                radius = r,
+                center = center,
+            )
+        }
     }
 }

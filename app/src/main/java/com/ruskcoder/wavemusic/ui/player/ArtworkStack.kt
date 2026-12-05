@@ -1,5 +1,8 @@
 package com.ruskcoder.wavemusic.ui.player
 
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.Spring
@@ -110,6 +113,10 @@ internal fun ArtworkStack(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     controller: ArtworkStackController? = null,
+    /** Off: the card can't be swiped (the skip buttons still throw it). */
+    swipeEnabled: Boolean = true,
+    /** A double tap on the card, at that spot in root coordinates. */
+    onDoubleTap: ((Offset) -> Unit)? = null,
 ) {
     val drag = remember { Animatable(0f) }
     /** Key of the card on its way out: the drag offset stays with it until the song has changed. */
@@ -228,10 +235,18 @@ internal fun ArtworkStack(
         }
     }
 
+    var artOrigin by remember { mutableStateOf(Offset.Zero) }
+    val doubleTap = rememberUpdatedState(onDoubleTap)
     Box(
         modifier = Modifier
             .size(size)
-            .pointerInput(widthPx) {
+            .onGloballyPositioned { artOrigin = it.boundsInRoot().topLeft }
+            .pointerInput(onDoubleTap != null) {
+                if (onDoubleTap == null) return@pointerInput
+                detectTapGestures(onDoubleTap = { p -> doubleTap.value?.invoke(artOrigin + p) })
+            }
+            .pointerInput(widthPx, swipeEnabled) {
+                if (!swipeEnabled) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (flying != null) return@awaitEachGesture

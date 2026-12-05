@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ruskcoder.wavemusic.data.Thumbnails
+import com.ruskcoder.wavemusic.data.MiniRounding
 import com.ruskcoder.wavemusic.data.innertube.Thumbs
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -79,6 +80,21 @@ import com.ruskcoder.wavemusic.ui.UiState
 import com.ruskcoder.wavemusic.ui.components.WaveIcon
 import com.ruskcoder.wavemusic.ui.theme.LocalWaveColors
 
+/** The mini player's outline for a [MiniRounding]: a full pill, or a softly rounded card. */
+internal fun miniShape(rounding: MiniRounding): androidx.compose.ui.graphics.Shape =
+    if (rounding == MiniRounding.Full) CircleShape else androidx.compose.foundation.shape.RoundedCornerShape(MiniSlightRadius)
+
+/** The cover's outline inside it: round in a pill, a rounded square (concentric) in a card. */
+private fun miniArtShape(rounding: MiniRounding): androidx.compose.ui.graphics.Shape =
+    if (rounding == MiniRounding.Full) CircleShape else androidx.compose.foundation.shape.RoundedCornerShape(MiniSlightRadius - 6.dp)
+
+/** Corner radius of the mini player with slight rounding. */
+val MiniSlightRadius = 18.dp
+
+/** The corner radius [PlayerSheet] gives the collapsed player. */
+fun miniCornerRadius(rounding: MiniRounding): Dp =
+    if (rounding == MiniRounding.Full) MiniPlayerHeight / 2 else MiniSlightRadius
+
 /** Text and scrim colours over the player's artwork backgrounds, per theme. */
 internal data class OnArt(val content: Color, val dim: Color, val scrim: Color, val button: Color)
 
@@ -99,7 +115,7 @@ internal fun onArtColors(): OnArt {
  * Scaled up slightly so the blur doesn't pull in transparent edges.
  */
 @Composable
-internal fun BoxScope.ArtBackdrop(url: String?, blur: Dp, scrim: Color, fallback: String? = null, onError: () -> Unit = {}) {
+internal fun BoxScope.ArtBackdrop(url: String?, blur: Dp, scrim: Color, fallback: String? = null, onError: () -> Unit = {}, zoom: Float = 1.08f) {
     // The list's own copy of the art (already in memory) underneath, so the pill never shows
     // its empty colour while the larger picture loads.
     if (fallback != null && fallback != url) {
@@ -107,7 +123,7 @@ internal fun BoxScope.ArtBackdrop(url: String?, blur: Dp, scrim: Color, fallback
             model = fallback,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.matchParentSize().graphicsLayer { scaleX = 1.08f; scaleY = 1.08f }.blur(blur),
+            modifier = Modifier.matchParentSize().graphicsLayer { scaleX = zoom; scaleY = zoom }.blur(blur),
         )
     }
     // Crossfades between songs instead of cutting.
@@ -119,8 +135,8 @@ internal fun BoxScope.ArtBackdrop(url: String?, blur: Dp, scrim: Color, fallback
         imageModifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
-                scaleX = 1.08f
-                scaleY = 1.08f
+                scaleX = zoom
+                scaleY = zoom
             }
             .blur(blur),
     )
@@ -141,6 +157,11 @@ internal fun BoxScope.ArtBackdrop(url: String?, blur: Dp, scrim: Color, fallback
 fun MiniPlayer(ui: UiState, onTogglePlay: () -> Unit, onNext: () -> Unit) {
     val on = onArtColors()
     val app = com.ruskcoder.wavemusic.ui.nav.LocalApp.current
+    val appSettings by app.player.settings.collectAsStateWithLifecycle()
+    val shape = miniShape(appSettings.miniRounding)
+    val artShape = miniArtShape(appSettings.miniRounding)
+    val showProgress = appSettings.miniProgress
+    val pillBackground = pillBackground(ui, appSettings)
     val queue by app.player.queueState.collectAsStateWithLifecycle()
     val loop by app.player.loopMode.collectAsStateWithLifecycle()
     // Spinners only for a slow start: a preloaded song shows none.
@@ -216,7 +237,7 @@ fun MiniPlayer(ui: UiState, onTogglePlay: () -> Unit, onNext: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .clip(CircleShape),
+            .clip(shape),
     ) {
         var width by remember { mutableIntStateOf(1) }
         val nextNow by rememberUpdatedState(nextShown)
@@ -302,6 +323,8 @@ fun MiniPlayer(ui: UiState, onTogglePlay: () -> Unit, onNext: () -> Unit) {
                         fallback = if (isCurrent) still!!.fallback else song!!.artUrl(),
                         inset = inset,
                         on = on,
+                        shape = shape,
+                        background = pillBackground,
                         // Forward: the next pill slides in over the current one, which stays
                         // still. Backward: the previous pill waits still underneath and the
                         // current one slides off to the right, uncovering it. A fading pill sits
@@ -334,6 +357,8 @@ fun MiniPlayer(ui: UiState, onTogglePlay: () -> Unit, onNext: () -> Unit) {
                                 onNext = null,
                                 skipPhase = null,
                                 on = on,
+                                artShape = artShape,
+                                showProgress = showProgress,
                             )
                         } else {
                             // Its buttons ride in with it and take over once it lands; until then
@@ -351,6 +376,8 @@ fun MiniPlayer(ui: UiState, onTogglePlay: () -> Unit, onNext: () -> Unit) {
                                 onNext = null,
                                 skipPhase = { 0f },
                                 on = on,
+                                artShape = artShape,
+                                showProgress = showProgress,
                             )
                         }
                     }
@@ -376,6 +403,34 @@ fun MiniPlayer(ui: UiState, onTogglePlay: () -> Unit, onNext: () -> Unit) {
     }
 }
 
+/** What fills a pill behind its strip: [style], and the playing song's colours for the gradient. */
+internal data class PillBackground(
+    val style: com.ruskcoder.wavemusic.data.BackgroundStyle = com.ruskcoder.wavemusic.data.BackgroundStyle.Artwork,
+    val seed: Int? = null,
+    val dark: Int? = null,
+    val light: Int? = null,
+    val points: List<Int> = emptyList(),
+    /** Scrim strength (0.42 is the usual), blur 0 to 1 (of 60dp), zoom, and gradient stages. */
+    val tint: Float = 0.42f,
+    val blur: Float = 0.4f,
+    val zoom: Float = 1.08f,
+    val stages: Int = 3,
+)
+
+/** The mini player's background as set in Appearance settings. */
+internal fun pillBackground(ui: UiState, s: com.ruskcoder.wavemusic.data.SpeedSettings, style: com.ruskcoder.wavemusic.data.BackgroundStyle = s.miniBackground) =
+    PillBackground(
+        style = style,
+        seed = ui.artSeed,
+        dark = ui.artTintDark,
+        light = ui.artTintLight,
+        points = ui.artPoints,
+        tint = (if (style == com.ruskcoder.wavemusic.data.BackgroundStyle.Colors) s.miniColorsTint else s.miniArtTint) / 100f,
+        blur = s.miniArtBlur / 100f,
+        zoom = s.miniArtZoom / 100f,
+        stages = s.miniColorsStages,
+    )
+
 /** Space between two pills while one swipes in. */
 private val PillGap = 6.dp
 
@@ -389,6 +444,8 @@ private fun SongPill(
     zIndex: Float,
     offsetX: () -> Float,
     alpha: () -> Float = { 1f },
+    shape: androidx.compose.ui.graphics.Shape = CircleShape,
+    background: PillBackground = PillBackground(),
     content: @Composable () -> Unit,
 ) {
     Box(
@@ -397,10 +454,25 @@ private fun SongPill(
             .fillMaxSize()
             .offset { IntOffset(offsetX().roundToInt(), 0) }
             .graphicsLayer { this.alpha = alpha() }
-            .clip(CircleShape)
+            .clip(shape)
             .background(inset),
     ) {
-        ArtBackdrop(art, blur = 24.dp, scrim = on.scrim, fallback = fallback)
+        when (background.style) {
+            // The scrim's strength follows the tint setting, from its usual 0.42.
+            com.ruskcoder.wavemusic.data.BackgroundStyle.Artwork -> ArtBackdrop(
+                art,
+                blur = 60.dp * background.blur,
+                scrim = on.scrim.copy(alpha = (on.scrim.alpha * background.tint / 0.42f).coerceIn(0f, 1f)),
+                fallback = fallback,
+                zoom = background.zoom,
+            )
+            com.ruskcoder.wavemusic.data.BackgroundStyle.Colors -> {
+                com.ruskcoder.wavemusic.ui.shell.ColorsLayer(background.seed, background.dark, background.light, background.stages, background.points)
+                Box(Modifier.matchParentSize().background(on.scrim.copy(alpha = (on.scrim.alpha * background.tint / 0.42f).coerceIn(0f, 1f))))
+            }
+            // The plain fill underneath is all.
+            com.ruskcoder.wavemusic.data.BackgroundStyle.Solid -> Unit
+        }
         content()
     }
 }
@@ -413,14 +485,14 @@ private fun artOf(song: com.ruskcoder.wavemusic.data.Song): String =
  * When it's ready the cover grows back out to fill the ring's space.
  */
 @Composable
-private fun SongArt(art: String?, fallback: String?, loading: Boolean, on: OnArt) {
+private fun SongArt(art: String?, fallback: String?, loading: Boolean, on: OnArt, artShape: androidx.compose.ui.graphics.Shape = CircleShape) {
     val artSize by animateDpAsState(
         targetValue = if (loading) 42.dp else 52.dp,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "miniArt",
     )
     Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
-        val shape = Modifier.size(artSize).clip(CircleShape).background(on.button)
+        val shape = Modifier.size(artSize).clip(artShape).background(on.button)
         if (fallback != null && fallback != art) {
             AsyncImage(model = fallback, contentDescription = null, contentScale = ContentScale.Crop, modifier = shape)
         }
@@ -430,7 +502,7 @@ private fun SongArt(art: String?, fallback: String?, loading: Boolean, on: OnArt
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(artSize)
-                .clip(CircleShape)
+                .clip(artShape)
                 // The empty colour only when there's no list copy showing underneath.
                 .then(if (fallback == null || fallback == art) Modifier.background(on.button) else Modifier),
         )
@@ -462,9 +534,11 @@ private fun SongStrip(
     skipPhase: (() -> Float)?,
     on: OnArt,
     modifier: Modifier = Modifier,
+    artShape: androidx.compose.ui.graphics.Shape = CircleShape,
+    showProgress: Boolean = true,
 ) {
     Row(modifier.fillMaxSize().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        SongArt(art, fallback, loading, on)
+        SongArt(art, fallback, loading, on, artShape)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
             Text(
@@ -484,6 +558,8 @@ private fun SongStrip(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            // Without the bar, the title and artist sit centred on their own.
+            if (showProgress) {
             Spacer(Modifier.height(5.dp))
             // Keeps its space while loading (the ring shows that), so the block doesn't jump.
             val barAlpha by animateFloatAsState(if (loading) 0f else 1f, label = "miniBar")
@@ -499,6 +575,7 @@ private fun SongStrip(
                 gapSize = 0.dp,
                 drawStopIndicator = {},
             )
+            }
         }
         // The full player's icons, so both players match.
         Box(
@@ -534,3 +611,50 @@ private data class PillSnap(
     val playing: Boolean,
     val ended: Boolean,
 )
+
+/**
+ * Appearance settings' live preview of the mini player: the playing song's pill, drawn with
+ * [rounding] and [showProgress] before they're applied. Nothing in it responds to taps.
+ */
+@Composable
+internal fun MiniPlayerPreview(
+    ui: UiState,
+    rounding: MiniRounding,
+    showProgress: Boolean,
+    background: com.ruskcoder.wavemusic.data.BackgroundStyle,
+    modifier: Modifier = Modifier,
+) {
+    val on = onArtColors()
+    val inset = LocalWaveColors.current.inset
+    val shape = miniShape(rounding)
+    val progress = if (ui.durationMs > 0) ui.positionMs.toFloat() / ui.durationMs else 0.38f
+    Box(modifier.fillMaxWidth().height(MiniPlayerHeight).clip(shape)) {
+        SongPill(
+            art = ui.thumbnailUrl,
+            fallback = null,
+            inset = inset,
+            on = on,
+            zIndex = 0f,
+            offsetX = { 0f },
+            shape = shape,
+            background = pillBackground(ui, com.ruskcoder.wavemusic.ui.nav.LocalApp.current.player.settings.collectAsStateWithLifecycle().value, background),
+        ) {
+            SongStrip(
+                art = ui.thumbnailUrl,
+                fallback = null,
+                title = ui.title ?: "Song title",
+                subtitle = ui.artist ?: "Artist",
+                loading = false,
+                progress = progress,
+                playing = ui.currentId == null || ui.isPlaying,
+                ended = false,
+                onTogglePlay = null,
+                onNext = null,
+                skipPhase = { 0f },
+                on = on,
+                artShape = miniArtShape(rounding),
+                showProgress = showProgress,
+            )
+        }
+    }
+}

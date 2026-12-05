@@ -57,6 +57,22 @@ enum class Status(val label: String) {
     Error("Error"),
 }
 
+/**
+ * Where on the artwork (fractions across and down its centre square) the gradient background
+ * takes its colours from, in the order stages are added: spread out first, then filling in.
+ */
+val ArtSamplePoints: List<Pair<Float, Float>> = listOf(
+    0.2f to 0.18f,
+    0.8f to 0.82f,
+    0.82f to 0.2f,
+    0.18f to 0.8f,
+    0.5f to 0.5f,
+    0.5f to 0.1f,
+    0.5f to 0.9f,
+    0.1f to 0.5f,
+    0.9f to 0.5f,
+)
+
 data class UiState(
     val input: String = "",
     val status: Status = Status.Idle,
@@ -78,6 +94,8 @@ data class UiState(
     val artSeed: Int? = null,
     /** The artwork's most common colour (its largest swatch); the list swipe-action background. */
     val artDominant: Int? = null,
+    /** The artwork's colour at each of [ArtSamplePoints], for the many-stage gradient background. */
+    val artPoints: List<Int> = emptyList(),
     /** Video ID of the song loaded now, to highlight it in lists. */
     val currentId: String? = null,
     /** Where the queue came from, e.g. a playlist name. Shown in the full player. */
@@ -91,6 +109,8 @@ data class UiState(
     val networkBytes: Long = 0,
     val cacheBytes: Long = 0,
     val positionMs: Long = 0,
+    /** How far the playing song is loaded, for the seek bar's buffered track. */
+    val bufferedMs: Long = 0,
     val durationMs: Long = 0,
     val isPlaying: Boolean = false,
     val hasPlayer: Boolean = false,
@@ -246,11 +266,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val id = _ui.value.currentId ?: return
         val p = player
         if (p == null) {
-            restored?.let { wave.queueStore.savePosition(it.videoId, it.positionMs, _ui.value.durationMs) }
+            restored?.let { wave.queueStore.savePosition(it.videoId, it.positionMs, _ui.value.durationMs, _ui.value.codec, _ui.value.kbps) }
             return
         }
         val ended = p.playbackState == Player.STATE_ENDED
-        wave.queueStore.savePosition(id, if (ended) 0 else p.currentPosition, p.duration.coerceAtLeast(0))
+        wave.queueStore.savePosition(id, if (ended) 0 else p.currentPosition, p.duration.coerceAtLeast(0), _ui.value.codec, _ui.value.kbps)
     }
 
     private fun restoreQueue() {
@@ -278,6 +298,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 queueName = queueName,
                 positionMs = saved.positionMs,
                 durationMs = saved.durationMs.takeIf { d -> d > 0 } ?: (song.durationSec * 1000L),
+                // The badge shows what the song played as last time, until it's loaded again.
+                codec = saved.codec,
+                kbps = saved.kbps,
             )
         }
         extractArtColors(art?.let { Thumbs.square(it, 226) } ?: Thumbnails.url(song.videoId, small = true))
@@ -607,7 +630,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             var lastKey: UiState? = null
             _ui.collect { state ->
                 // Everything but the ticking numbers; position is read live by the session.
-                val key = state.copy(positionMs = 0, networkBytes = 0, cacheBytes = 0, timeToAudioMs = null)
+                val key = state.copy(positionMs = 0, bufferedMs = 0, networkBytes = 0, cacheBytes = 0, timeToAudioMs = null)
                 val now = SystemClock.elapsedRealtime()
                 val expected = lastPos + if (state.isPlaying) now - lastAt else 0
                 // A seek from inside the app moves the position without any other change.
@@ -859,6 +882,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 artist = (song?.artist ?: resolved.artist).ifBlank { null },
                 queueName = queueName,
                 positionMs = 0,
+                bufferedMs = 0,
                 durationMs = (song?.durationSec ?: 0) * 1000L,
                 codec = resolved.codec,
                 kbps = resolved.kbps,
@@ -1060,7 +1084,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         queueName = null
         publishQueue()
         serviceStarted = false
-        _ui.update { UiState(input = it.input, artTintDark = it.artTintDark, artTintLight = it.artTintLight, artSeed = it.artSeed, artDominant = it.artDominant) }
+        _ui.update { UiState(input = it.input, artTintDark = it.artTintDark, artTintLight = it.artTintLight, artSeed = it.artSeed, artDominant = it.artDominant, artPoints = it.artPoints) }
     }
 
     fun seekTo(fraction: Float) {
@@ -1200,12 +1224,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 hasNext = queueIndex + 1 < queue.size,
                 // Resuming (a retry, or a restored queue) shows where it carries on from.
                 positionMs = resumeAtMs,
+                bufferedMs = 0,
                 durationMs = if (resumeAtMs > 0) it.durationMs else 0,
                 // Keep the last colours until the new ones are ready, so the tint fades instead of flashing.
                 artTintDark = it.artTintDark,
                 artTintLight = it.artTintLight,
                 artSeed = it.artSeed,
                 artDominant = it.artDominant,
+                artPoints = it.artPoints,
             )
         }
         extractArtColors(art?.let { Thumbs.square(it, 226) } ?: Thumbnails.url(id, small = true))
@@ -1362,10 +1388,25 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     val dark = palette.darkVibrantSwatch ?: palette.darkMutedSwatch ?: palette.dominantSwatch
                     val light = palette.lightVibrantSwatch ?: palette.lightMutedSwatch ?: palette.dominantSwatch
                     val seed = palette.vibrantSwatch ?: palette.lightVibrantSwatch ?: palette.dominantSwatch
-                    listOf(dark?.rgb, light?.rgb, seed?.rgb, palette.dominantSwatch?.rgb)
+                    // Each sample point's colour: the average of a small patch around it.
+                    val patch = (side / 10).coerceAtLeast(1)
+                    val points = ArtSamplePoints.map { (fx, fy) ->
+                        val cx = left + (fx * side).toInt()
+                        val cy = top + (fy * side).toInt()
+                        var r = 0L; var g = 0L; var b = 0L; var n = 0
+                        for (y in (cy - patch).coerceAtLeast(top) until (cy + patch).coerceAtMost(top + side)) {
+                            for (x in (cx - patch).coerceAtLeast(left) until (cx + patch).coerceAtMost(left + side)) {
+                                val c = bitmap.getPixel(x, y)
+                                r += (c shr 16) and 0xFF; g += (c shr 8) and 0xFF; b += c and 0xFF; n++
+                            }
+                        }
+                        if (n == 0) 0xFF000000.toInt() else (0xFF shl 24) or ((r / n).toInt() shl 16) or ((g / n).toInt() shl 8) or (b / n).toInt()
+                    }
+                    listOf(dark?.rgb, light?.rgb, seed?.rgb, palette.dominantSwatch?.rgb) to points
                 }.getOrNull()
             } ?: return@launch
-            _ui.update { it.copy(artTintDark = colors[0], artTintLight = colors[1], artSeed = colors[2], artDominant = colors[3]) }
+            val (swatches, points) = colors
+            _ui.update { it.copy(artTintDark = swatches[0], artTintLight = swatches[1], artSeed = swatches[2], artDominant = swatches[3], artPoints = points) }
         }
     }
 
@@ -1517,6 +1558,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 _ui.update {
                     it.copy(
                         positionMs = pl.currentPosition,
+                        bufferedMs = pl.bufferedPosition,
                         durationMs = pl.duration.coerceAtLeast(0),
                         networkBytes = stats.networkBytes.get(),
                         cacheBytes = stats.cacheBytes.get(),

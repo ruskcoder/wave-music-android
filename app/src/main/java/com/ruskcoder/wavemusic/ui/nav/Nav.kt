@@ -57,6 +57,8 @@ sealed interface Route {
     data object Lyrics : Route
     data object Backup : Route
     data object Appearance : Route
+    data object PlayerAppearance : Route
+    data object MiniPlayerAppearance : Route
     data object Playback : Route
     data object DownloadSettings : Route
     data object Accounts : Route
@@ -66,7 +68,10 @@ sealed interface Route {
     data object DiscordLogin : Route
 
     /** Settings and login pages cover the tab bar. */
-    val fullScreen: Boolean get() = this is Settings || this is WhatsNew || this is WhatsNewEntry || this is Lyrics || this is Backup || this is Appearance || this is Playback || this is Accounts || this is Developer || this is Login || this is Discord || this is DiscordLogin
+    val fullScreen: Boolean get() = this is Settings || this is WhatsNew || this is WhatsNewEntry || this is Lyrics || this is Backup || this is Appearance || this is PlayerAppearance || this is MiniPlayerAppearance || this is Playback || this is Accounts || this is Developer || this is Login || this is Discord || this is DiscordLogin
+
+    /** Pages with their own player preview: the real player is hidden while they're open. */
+    val hidesPlayer: Boolean get() = this is PlayerAppearance || this is MiniPlayerAppearance
 
     /** Sign-in pages built on a WebView, which breaks when recorded into a haze layer. */
     val isWebView: Boolean get() = this is Login || this is DiscordLogin
@@ -82,6 +87,18 @@ class NavEntry(val id: Int, val route: Route) {
     var title by mutableStateOf("")
     /** 0 = transparent bar over a header image, 1 = full glass. Pages without a header keep 1. */
     var barSolid by mutableFloatStateOf(1f)
+    /**
+     * The page has no header image and no scroll hookup of its own: the shell clears the bar at
+     * the top and frosts it in as the page scrolls, and the title always shows.
+     */
+    var autoBar by mutableStateOf(false)
+    /**
+     * Asked before the page is left with back (the system gesture or the bar's arrow). Returns
+     * true when it has handled it itself, e.g. by asking first, and the page should stay.
+     */
+    var interceptBack: (() -> Boolean)? by mutableStateOf(null)
+    /** How far an [autoBar] page has scrolled, px. */
+    var scrollPx by mutableFloatStateOf(0f)
     var onMore: (() -> Unit)? by mutableStateOf(null)
     /** Extra icon buttons the page puts in its bar, before the search and more buttons. */
     var actions: (@Composable () -> Unit)? by mutableStateOf(null)
@@ -171,7 +188,6 @@ class AppController(
     fun toggleLike(song: Song) {
         val liked = wave.likes.toggle(song)
         if (liked && wave.settings.state.value.downloadOnLike) wave.downloads.download(listOf(song))
-        toast(if (liked) "Added to Liked songs" else "Removed from Liked songs")
     }
 
     val wave: com.ruskcoder.wavemusic.WaveApp get() = player.getApplication()

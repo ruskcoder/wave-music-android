@@ -190,7 +190,12 @@ fun WaveShell(viewModel: PlayerViewModel) {
     // The tab bar only shows on the root tabs; every pushed page hides it.
     val tabBarShown = top == null
 
-    BackHandler(enabled = navigator.canPop) { navigator.pop() }
+    // A page with unapplied changes may ask before it's left.
+    val requestBack: () -> Unit = {
+        val current = navigator.stack.lastOrNull { it.visibility.targetState }
+        if (current?.interceptBack?.invoke() != true) navigator.pop()
+    }
+    BackHandler(enabled = navigator.canPop) { requestBack() }
     // From the Search tab (nothing pushed), back goes Home first; from Home it leaves the app.
     BackHandler(enabled = !navigator.canPop && tab == Tab.Search.ordinal) {
         focusManager.clearFocus()
@@ -231,6 +236,11 @@ fun WaveShell(viewModel: PlayerViewModel) {
     CompositionLocalProvider(
         com.ruskcoder.wavemusic.ui.components.LocalBackdropColors provides backdropColors,
         LocalApp provides app,
+        com.ruskcoder.wavemusic.ui.player.LocalButtonMotion provides com.ruskcoder.wavemusic.ui.player.ButtonMotion(
+            playPause = settings.animatePlayPause,
+            skip = settings.animateSkip,
+            classicSkip = settings.classicSkipIcons,
+        ),
         LocalQueue provides queue,
         LocalNowPlaying provides NowPlaying(
             ui.currentId,
@@ -348,15 +358,44 @@ fun WaveShell(viewModel: PlayerViewModel) {
                         exit = slideOutHorizontally(tween(240)) { it / 4 } + fadeOut(tween(220)),
                     ) {
                         Box(Modifier.fillMaxSize()) {
+                            // Pages without their own bar hookup (autoBar): the bar is clear at
+                            // the top and frosts in over the first stretch of scrolling, as on
+                            // the tabs and the settings pages.
+                            val pageScroll = remember(entry) {
+                                object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+                                    override fun onPostScroll(
+                                        consumed: androidx.compose.ui.geometry.Offset,
+                                        available: androidx.compose.ui.geometry.Offset,
+                                        source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
+                                    ): androidx.compose.ui.geometry.Offset {
+                                        if (entry.autoBar) {
+                                            entry.scrollPx = (entry.scrollPx - consumed.y).coerceAtLeast(0f)
+                                            entry.barSolid = (entry.scrollPx / barFadePx).coerceIn(0f, 1f)
+                                        }
+                                        return androidx.compose.ui.geometry.Offset.Zero
+                                    }
+                                }
+                            }
+                            LaunchedEffect(entry.autoBar) {
+                                if (entry.autoBar) entry.barSolid = (entry.scrollPx / barFadePx).coerceIn(0f, 1f)
+                            }
                             Box(
                                 Modifier
                                     .fillMaxSize()
+                                    .nestedScroll(pageScroll)
                                     // The sign-in WebView flickers when recorded into a haze
                                     // layer, so that page isn't a blur source.
                                     .then(if (entry.route.isWebView) Modifier else Modifier.hazeSource(hazeState, zIndex = z)),
                             ) {
+                                // A settings page over other settings pages frosts only what's
+                                // under the lowest of them, so their scrims don't stack up.
+                                val skip = if (entry.route.fullScreen) {
+                                    navigator.stack.take(i).mapIndexedNotNull { j, e -> if (e.route.fullScreen) j + 1f else null }.toSet()
+                                } else {
+                                    emptySet()
+                                }
                                 CompositionLocalProvider(
-                                    LocalFrostLayer provides FrostLayer(hazeState, z),
+                                    LocalFrostLayer provides FrostLayer(hazeState, z, skip),
                                     LocalNavEntry provides entry,
                                 ) {
                                     Page(entry, contentPadding)
@@ -367,7 +406,7 @@ fun WaveShell(viewModel: PlayerViewModel) {
                                     entry = entry,
                                     hazeState = hazeState,
                                     z = z,
-                                    onBack = navigator::pop,
+                                    onBack = requestBack,
                                     modifier = Modifier.align(Alignment.TopCenter),
                                 )
                             }
@@ -378,7 +417,8 @@ fun WaveShell(viewModel: PlayerViewModel) {
 
             // ---- Player ----
             AnimatedVisibility(
-                visible = hasMedia,
+                // The player and mini player settings show their own preview instead.
+                visible = hasMedia && top?.route?.hidesPlayer != true,
                 enter = slideInVertically(tween(320)) { it / 4 } + fadeIn(tween(320)),
                 exit = slideOutVertically(tween(240)) { it / 4 } + fadeOut(tween(240)),
             ) {
@@ -393,7 +433,8 @@ fun WaveShell(viewModel: PlayerViewModel) {
                         state = sheet,
                         onDismiss = viewModel::stop,
                         onDismissProgress = { viewModel.setVolume(1f - it) },
-                        background = { FullPlayerBackground(shown) },
+                        collapsedRadius = com.ruskcoder.wavemusic.ui.player.miniCornerRadius(settings.miniRounding),
+                        background = { FullPlayerBackground(shown, settings) },
                         collapsedContent = {
                             MiniPlayer(ui = shown, onTogglePlay = viewModel::togglePause, onNext = viewModel::skipNext)
                         },
@@ -473,6 +514,8 @@ private fun Page(entry: NavEntry, contentPadding: PaddingValues) {
         Route.Backup -> com.ruskcoder.wavemusic.ui.settings.BackupScreen(contentPadding)
         Route.Settings -> SettingsHomeScreen(contentPadding)
         Route.Appearance -> AppearanceScreen(contentPadding)
+        Route.PlayerAppearance -> com.ruskcoder.wavemusic.ui.settings.PlayerAppearanceScreen(contentPadding)
+        Route.MiniPlayerAppearance -> com.ruskcoder.wavemusic.ui.settings.MiniPlayerAppearanceScreen(contentPadding)
         Route.DownloadSettings -> com.ruskcoder.wavemusic.ui.settings.DownloadSettingsScreen(contentPadding)
         Route.Playback -> PlaybackScreen(contentPadding)
         Route.Accounts -> AccountsScreen(contentPadding)
@@ -610,7 +653,7 @@ private fun PageBar(entry: NavEntry, hazeState: HazeState, z: Float, onBack: () 
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .weight(1f)
-                                .graphicsLayer { alpha = if (entry.route.fullScreen) 1f else entry.barSolid },
+                                .graphicsLayer { alpha = if (entry.route.fullScreen || entry.autoBar) 1f else entry.barSolid },
                         )
                         entry.actions?.invoke()
                         if (entry.searchable) IconCircle(Icons.Search, onClick = { entry.query = "" }, tint = colors.content)
