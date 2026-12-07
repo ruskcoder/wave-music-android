@@ -119,12 +119,12 @@ val PanelShape = RoundedCornerShape(26.dp)
 
 /** A rounded, inset group of rows on a frosted page (BlueSync's settings card). */
 @Composable
-fun GlassPanel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+fun GlassPanel(modifier: Modifier = Modifier, shape: androidx.compose.ui.graphics.Shape = PanelShape, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .clip(PanelShape)
+            .clip(shape)
             .background(panelTint()),
         content = content,
     )

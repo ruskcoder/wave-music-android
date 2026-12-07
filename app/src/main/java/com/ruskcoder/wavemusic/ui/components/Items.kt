@@ -176,6 +176,9 @@ fun SongRow(
     swipeActions: Boolean = true,
     /** Overrides matching by video ID, for lists where one song can appear twice (the queue). */
     current: Boolean? = null,
+    /** What the swipes do, where [song] can't go in the queue as it is (a Spotify row). */
+    onPlayNext: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null,
 ) {
     val colors = LocalWaveColors.current
     val now = LocalNowPlaying.current
@@ -188,8 +191,8 @@ fun SongRow(
     // The current song's highlight is part of the row, so it moves with the row when swiped.
     SwipeActions(
         modifier = modifier.padding(horizontal = RowOuterInset),
-        onSwipeLeft = { app.playNext(listOf(song)) },
-        onSwipeRight = { app.addToQueue(listOf(song)) },
+        onSwipeLeft = { onPlayNext?.invoke() ?: app.playNext(listOf(song)) },
+        onSwipeRight = { onAddToQueue?.invoke() ?: app.addToQueue(listOf(song)) },
     ) { rowModifier ->
         SongRowContent(song, onClick, onMore, rowModifier, index, subtitle, isCurrent, now, highlight = true)
     }
@@ -448,20 +451,27 @@ val RowOuterInset = 13.dp
 val RowRadius = 17.dp
 
 /** Line heights of a song row's title and subtitle: tight, so the two read as one block. */
-private val RowTitleLine = 20.dp
-private val RowSubtitleLine = 17.dp
+internal val RowTitleLine = 20.dp
+internal val RowSubtitleLine = 17.dp
 
 /** An album, artist or playlist as a list row. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ItemRow(item: YtItem, onClick: () -> Unit, onMore: (() -> Unit)?, modifier: Modifier = Modifier) {
+fun ItemRow(
+    item: YtItem,
+    onClick: () -> Unit,
+    onMore: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    /** False where holding the row picks it up to move instead of opening the menu. */
+    longPressMenu: Boolean = true,
+) {
     val colors = LocalWaveColors.current
     Row(
         modifier
             .fillMaxWidth()
             .padding(horizontal = RowOuterInset)
             .clip(RoundedCornerShape(RowRadius))
-            .combinedClickable(onClick = onClick, onLongClick = onMore)
+            .combinedClickable(onClick = onClick, onLongClick = onMore.takeIf { longPressMenu })
             .padding(start = RowInset, top = RowInset, bottom = RowInset, end = if (onMore == null) 14.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

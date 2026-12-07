@@ -109,6 +109,9 @@ data class AlbumPage(
     val sections: List<Section>,
 )
 
+/** Who made a playlist: "anna" or "anna and 2 more", and their pictures. */
+data class Byline(val text: String, val photos: List<String?>)
+
 data class PlaylistPage(
     val id: String,
     val title: String,
@@ -121,6 +124,9 @@ data class PlaylistPage(
     val continuation: String?,
     /** The signed-in user owns it, so songs can be added and removed. */
     val editable: Boolean,
+    val byline: Byline? = null,
+    /** PUBLIC, UNLISTED or PRIVATE: only known for the user's own playlists. */
+    val privacy: String? = null,
 )
 
 data class GridPage(val title: String?, val items: List<YtItem>, val continuation: String?)

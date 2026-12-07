@@ -64,11 +64,13 @@ fun PopupHost(state: MenuState, hazeState: HazeState) {
     val gap = with(density) { 6.dp.roundToPx() }
     val edge = with(density) { 12.dp.roundToPx() }
 
-    if (open) {
+    val scrim by androidx.compose.animation.core.animateFloatAsState(if (open && last?.dim == true) 0.45f else 0f, tween(160), label = "popupScrim")
+    if (open || scrim > 0f) {
         Box(
             Modifier
                 .fillMaxSize()
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = state::dismissPopup),
+                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = scrim))
+                .then(if (open) Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = state::dismissPopup) else Modifier),
         )
     }
     val spec = last ?: return
@@ -113,20 +115,31 @@ fun PopupHost(state: MenuState, hazeState: HazeState) {
 
 /** A row in a popup menu: label, optional leading icon, a check when [checked]. */
 @Composable
-fun PopupItem(label: String, checked: Boolean = false, icon: Int? = null, onClick: () -> Unit) {
+fun PopupItem(
+    label: String,
+    checked: Boolean = false,
+    icon: Int? = null,
+    enabled: Boolean = true,
+    /** Drawn in place of [icon], e.g. a service's logo in its own colours. */
+    leading: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     val colors = LocalWaveColors.current
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) {
+        if (leading != null) {
+            leading()
+            Spacer(Modifier.width(12.dp))
+        } else if (icon != null) {
             WaveIcon(icon, size = 18.dp, tint = colors.content)
             Spacer(Modifier.width(12.dp))
         }
-        Text(label, fontSize = 15.sp, color = colors.content, modifier = Modifier.weight(1f))
+        Text(label, fontSize = 15.sp, color = if (enabled) colors.content else colors.contentDim, modifier = Modifier.weight(1f))
         Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
             if (checked) WaveIcon(Icons.Check, size = 18.dp, tint = colors.accent)
         }

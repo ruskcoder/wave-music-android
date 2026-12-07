@@ -406,7 +406,17 @@ internal object Parser {
             songs = songs,
             continuation = continuation(shelf),
             editable = editable,
+            byline = byline(h, strap ?: subtitle.getOrNull(1)),
+            privacy = findFirst(json, "musicPlaylistEditHeaderRenderer").str("privacy"),
         )
+    }
+
+    /** The playlist's makers: the header's pictures and names when it has them, else the author. */
+    private fun byline(h: JSONObject?, author: String?): Byline? {
+        val stack = findFirst(h, "avatarStackViewModel")
+        val text = stack.o("text").str("content") ?: author ?: return null
+        val photos = stack.arr("avatars").mapNotNull { a -> a.o("avatarViewModel", "image").arr("sources").lastOrNull()?.str("url") }
+        return Byline(text, photos.ifEmpty { listOf(null) })
     }
 
     fun gridPage(json: JSONObject): GridPage {

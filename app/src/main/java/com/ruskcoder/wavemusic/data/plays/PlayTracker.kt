@@ -31,6 +31,7 @@ class PlayTracker(private val wave: WaveApp, private val contextOf: (videoId: St
         var offline = false
         var ytAccount: String? = null
         var report: YtPlayReport? = null
+        var scrobbled = false
         lateinit var context: PlayContext
 
         // The stretch being heard now, while audio is coming out.
@@ -185,6 +186,10 @@ class PlayTracker(private val wave: WaveApp, private val contextOf: (videoId: St
             s.unsaved,
         )
         s.unsaved = ArrayList()
+        if (!s.scrobbled && com.ruskcoder.wavemusic.data.scrobble.Scrobbler.counts(s.heard, c.durationMs)) {
+            s.scrobbled = true
+            wave.scrobbler.scrobble(c.song, c.durationMs, s.startedAt)
+        }
         s.report?.send(c.durationMs, playing = endReason == null && s.playing, final = endReason != null)
     }
 

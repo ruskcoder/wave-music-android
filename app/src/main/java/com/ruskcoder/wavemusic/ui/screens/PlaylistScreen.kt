@@ -50,6 +50,7 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues) {
         com.ruskcoder.wavemusic.data.sortSongs(playlist.songs.withIndex().toList(), sort, newestFirst = false) { it.value }
     }
     val sortedSongs = sorted.map { it.value }
+    BarSort(sort, show = playlist.songs.size > 1) { sort = it }
     val art = playlist.songs.firstOrNull()?.let { s -> s.thumbnailUrl?.let { Thumbs.square(it, 1080) } ?: s.artUrl() }
     // Row art fetched ahead of the scroll, in sorted order, so a fast fling doesn't land on grey.
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -72,7 +73,6 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues) {
                     metadata = "On this phone",
                     subtitleDim = true,
                     onTitleTop = { search.titleTop = it },
-                    trailing = if (playlist.songs.size > 1) ({ SortButton(sort) { sort = it } }) else null,
                 )
             }
             item(key = "actions") {

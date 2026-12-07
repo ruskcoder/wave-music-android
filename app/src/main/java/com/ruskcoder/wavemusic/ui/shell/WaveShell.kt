@@ -106,6 +106,7 @@ import com.ruskcoder.wavemusic.ui.screens.HomeScreen
 import com.ruskcoder.wavemusic.ui.screens.LibraryScreen
 import com.ruskcoder.wavemusic.ui.screens.LocalPlaylistScreen
 import com.ruskcoder.wavemusic.ui.screens.OnlinePlaylistScreen
+import com.ruskcoder.wavemusic.ui.screens.SpotifyPlaylistScreen
 import com.ruskcoder.wavemusic.ui.screens.SearchBar
 import com.ruskcoder.wavemusic.ui.screens.SearchController
 import com.ruskcoder.wavemusic.ui.screens.SearchScreen
@@ -479,6 +480,10 @@ private fun Page(entry: NavEntry, contentPadding: PaddingValues) {
         Route.Developer -> DeveloperScreen(contentPadding)
         Route.Login -> LoginScreen(contentPadding)
         Route.Discord -> com.ruskcoder.wavemusic.ui.settings.DiscordScreen(contentPadding)
+        is Route.SpotifyPlaylist -> SpotifyPlaylistScreen(r.uri, r.title, r.art, contentPadding)
+        Route.Spotify -> com.ruskcoder.wavemusic.ui.spotify.SpotifySettingsScreen(contentPadding)
+        Route.SpotifyLogin -> com.ruskcoder.wavemusic.ui.spotify.SpotifyLoginScreen(contentPadding)
+        Route.Scrobbling -> com.ruskcoder.wavemusic.ui.spotify.ScrobblingScreen(contentPadding)
         Route.DiscordLogin -> com.ruskcoder.wavemusic.ui.settings.DiscordLoginScreen(contentPadding)
     }
 }
@@ -613,6 +618,7 @@ private fun PageBar(entry: NavEntry, hazeState: HazeState, z: Float, onBack: () 
                                 .graphicsLayer { alpha = if (entry.route.fullScreen) 1f else entry.barSolid },
                         )
                         entry.actions?.invoke()
+                        entry.sort?.invoke()
                         if (entry.searchable) IconCircle(Icons.Search, onClick = { entry.query = "" }, tint = colors.content)
                         entry.onMore?.let { more -> IconCircle(Icons.More, onClick = more, tint = colors.content) }
                     }

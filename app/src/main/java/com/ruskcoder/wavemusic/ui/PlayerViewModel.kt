@@ -510,6 +510,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private val _queue = MutableStateFlow(QueueState())
+    /** Changes whenever another queue replaces this one (not when it's added to or reordered). */
+    var queueToken = 0
+        private set
     val queueState: StateFlow<QueueState> = _queue.asStateFlow()
 
     /** A resolve started before Play was tapped ("resolve on paste"). Consumed by the next Play. */
@@ -685,6 +688,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun setQueue(ids: List<String>, index: Int, name: String, autoplay: Boolean = true) {
+        queueToken++
         queueIndex = index
         queueName = name
         publishQueue()
@@ -698,6 +702,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _ui.update { it.copy(hasNext = queueIndex + 1 < queue.size || (loopMode.value == LoopMode.All && queue.isNotEmpty())) }
         scheduleQueueSave()
         syncQueuedNext()
+        matchAhead()
     }
 
     // ---- The next song, ready ahead of time (gapless and crossfade) ----
@@ -736,6 +741,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         nextJob = viewModelScope.launch {
             // The song that's starting gets the network first.
             delay(1_500)
+            if (song.videoId.startsWith(com.ruskcoder.wavemusic.data.spotify.SPOTIFY_STUB)) {
+                // Found on YouTube first; putting the match in the queue prepares it in turn.
+                val real = runCatching { wave.spotify.youtubeForStub(song) }.getOrNull() ?: return@launch
+                if (player === p && nextIndex() == idx) swapStub(idx, song.videoId, real)
+                return@launch
+            }
             val stream = streamFor(song.videoId).getOrNull() ?: return@launch
             if (settings.value.normalizeVolume) launch { wave.loudness.get(song.videoId) }
             if (player !== p || _ui.value.currentId != forId || nextIndex() != idx || queueSongs.getOrNull(idx)?.videoId != song.videoId) return@launch
@@ -1055,6 +1066,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         finishOutgoing()
         releasePlayer()
         destroyPlayer()
+        queueToken++
         queueSongs = emptyList()
         queueIndex = -1
         queueName = null
@@ -1164,7 +1176,86 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     /** Songs skipped in a row because they couldn't play offline. */
     private var offlineSkips = 0
 
+    /**
+     * A queued Spotify song not yet found on YouTube: the player shows it at once from Spotify's
+     * title and art while it's looked up, then plays its match in its place.
+     */
+    private fun startSpotifyStub(id: String, resumeAtMs: Long, autoplay: Boolean) {
+        endPlay("replaced")
+        playJob?.cancel()
+        finishOutgoing()
+        releasePlayer()
+        val song = known[id]
+        val art = song?.thumbnailUrl
+        _ui.update {
+            UiState(
+                input = it.input,
+                status = Status.Resolving,
+                thumbnailUrl = art,
+                artworkUrl = art,
+                currentId = id,
+                isPlaying = autoplay,
+                title = song?.title,
+                artist = song?.artist?.ifBlank { null },
+                queueName = queueName,
+                hasNext = queueIndex + 1 < queue.size,
+                artTintDark = it.artTintDark,
+                artTintLight = it.artTintLight,
+                artSeed = it.artSeed,
+                artDominant = it.artDominant,
+            )
+        }
+        art?.let(::extractArtColors)
+        val token = queueToken
+        playJob = viewModelScope.launch {
+            val real = runCatching { wave.spotify.youtubeForStub(song ?: Song(id, "", "", 0)) }.getOrNull()
+            if (queueToken != token || _ui.value.currentId != id) return@launch
+            if (real == null) {
+                _ui.update { it.copy(status = Status.Error, isPlaying = false, error = "No YouTube match for \"${song?.title.orEmpty()}\"") }
+                if (queueIndex + 1 < queue.size) skipNext()
+                return@launch
+            }
+            swapStub(queueIndex, id, real)
+            startPlayback(real.videoId, resumeAtMs = resumeAtMs, autoplay = autoplay)
+        }
+    }
+
+    /** Puts a Spotify stand-in's YouTube match in its place in the queue. */
+    private fun swapStub(index: Int, id: String, real: Song) {
+        if (queueSongs.getOrNull(index)?.videoId != id) return
+        queueSongs = queueSongs.toMutableList().also { it[index] = real }
+        unshuffled = unshuffled?.map { if (it.videoId == id) real else it }
+        publishQueue()
+    }
+
+    private var matchAheadJob: Job? = null
+    /** Spotify stand-ins YouTube had nothing for, so they aren't asked about again. */
+    private val unmatched = HashSet<String>()
+
+    /**
+     * Finds the next few Spotify stand-ins on YouTube while this song plays, so a slow answer
+     * never leaves a gap between songs.
+     */
+    private fun matchAhead() {
+        if (matchAheadJob?.isActive == true) return
+        matchAheadJob = viewModelScope.launch {
+            while (true) {
+                val ahead = (queueIndex + 1..queueIndex + MATCH_AHEAD).mapNotNull { queueSongs.getOrNull(it) }
+                val stub = ahead.firstOrNull { it.videoId.startsWith(com.ruskcoder.wavemusic.data.spotify.SPOTIFY_STUB) && it.videoId !in unmatched } ?: break
+                val real = runCatching { wave.spotify.youtubeForStub(stub) }.getOrNull()
+                if (real == null) {
+                    unmatched += stub.videoId
+                    continue
+                }
+                val at = queueSongs.indexOfFirst { it.videoId == stub.videoId }
+                if (at <= queueIndex) break
+                swapStub(at, stub.videoId, real)
+            }
+        }
+    }
+
     private fun startPlayback(id: String, attempt: Int = 0, resumeAtMs: Long = 0, autoplay: Boolean = true, startReason: String = "selected") {
+        if (id.startsWith(com.ruskcoder.wavemusic.data.spotify.SPOTIFY_STUB)) return startSpotifyStub(id, resumeAtMs, autoplay)
         // A retry carries on with the same play; anything else replaces what was playing.
         if (attempt == 0) {
             endPlay("replaced")
@@ -1673,6 +1764,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private fun keyOf(id: String, s: SpeedSettings) = "$id|${s.lowData}|${s.cacheUrls}"
 
     private companion object {
+        /** How many queued Spotify songs ahead are found on YouTube early. */
+        const val MATCH_AHEAD = 3
         const val SLEEP_FADE_MS = 6_000L
         /** How far ahead the playing song must be buffered before upcoming songs are fetched. */
         const val PRELOAD_LEAD_MS = 30_000L

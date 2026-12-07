@@ -55,6 +55,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -94,6 +96,11 @@ import com.ruskcoder.wavemusic.ui.components.rememberSheetDragState
 import com.ruskcoder.wavemusic.ui.components.sheetDragAll
 import com.ruskcoder.wavemusic.ui.components.itemSubtitle
 import com.ruskcoder.wavemusic.ui.nav.AppController
+import com.ruskcoder.wavemusic.ui.spotify.askSpotify
+import com.ruskcoder.wavemusic.ui.spotify.isSpotify
+import com.ruskcoder.wavemusic.ui.spotify.showSpotifyMenu
+import com.ruskcoder.wavemusic.ui.spotify.spotifyTask
+import com.ruskcoder.wavemusic.ui.spotify.spotifyTask
 import com.ruskcoder.wavemusic.ui.theme.LocalWaveColors
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -130,8 +137,9 @@ class MenuState {
     var popup: PopupSpec? by mutableStateOf(null)
         private set
 
-    fun showPopup(anchor: androidx.compose.ui.geometry.Rect, content: @Composable ColumnScope.() -> Unit) {
-        popup = PopupSpec(anchor, content)
+    /** [dim] darkens the screen behind, for a popup that's a little panel of its own. */
+    fun showPopup(anchor: androidx.compose.ui.geometry.Rect, dim: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+        popup = PopupSpec(anchor, content, dim)
     }
 
     fun dismissPopup() {
@@ -139,7 +147,7 @@ class MenuState {
     }
 }
 
-class PopupSpec(val anchor: androidx.compose.ui.geometry.Rect, val content: @Composable ColumnScope.() -> Unit)
+class PopupSpec(val anchor: androidx.compose.ui.geometry.Rect, val content: @Composable ColumnScope.() -> Unit, val dim: Boolean = false)
 
 // ---- Hosts -------------------------------------------------------------------------------------
 
@@ -536,20 +544,32 @@ private val TileText = TextStyle(
     lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both),
 )
 
-/** New playlist: a name, and (an icon in the field) whether it goes to YouTube Music or the phone. */
-fun AppController.askNewPlaylist(onConfirm: (name: String, toAccount: Boolean) -> Unit) {
+/** Where a new playlist is made. */
+enum class PlaylistHome(val key: String) { Local("local"), YouTube("youtube"), Spotify("spotify") }
+
+/** New playlist: a name, and (an icon in the field) where it goes. The last choice is remembered. */
+/** [preset] picks the service at the start (a section's own + button), else the last one used. */
+fun AppController.askNewPlaylist(preset: PlaylistHome? = null, onConfirm: (name: String, home: PlaylistHome) -> Unit) {
+    val spotify = wave.spotify.signedIn
     val signedIn = player.getApplication<com.ruskcoder.wavemusic.WaveApp>().account.signedIn
     menus.showDialog {
         val colors = LocalWaveColors.current
         var text by remember { mutableStateOf("") }
-        var toAccount by remember { mutableStateOf(signedIn) }
-        var picking by remember { mutableStateOf(false) }
+        var home by remember {
+            val last = PlaylistHome.entries.firstOrNull { it.key == wave.settings.state.value.newPlaylistHome }
+                ?.takeIf { (it != PlaylistHome.YouTube || signedIn) && (it != PlaylistHome.Spotify || spotify) }
+            mutableStateOf(preset ?: last ?: if (signedIn) PlaylistHome.YouTube else PlaylistHome.Local)
+        }
+        fun choose(picked: PlaylistHome) {
+            home = picked
+            wave.settings.update { it.copy(newPlaylistHome = picked.key) }
+        }
         val focus = remember { FocusRequester() }
         LaunchedEffect(Unit) { focus.requestFocus() }
         val submit = {
             if (text.isNotBlank()) {
                 menus.dismissDialog()
-                onConfirm(text.trim(), toAccount && signedIn)
+                onConfirm(text.trim(), home)
             }
         }
         Text("Create a new playlist", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = colors.content)
@@ -575,47 +595,52 @@ fun AppController.askNewPlaylist(onConfirm: (name: String, toAccount: Boolean) -
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 )
             }
-            Box {
-                Box(
-                    Modifier.size(40.dp).clip(CircleShape).clickable { picking = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (toAccount && signedIn) {
-                        androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(com.ruskcoder.wavemusic.R.drawable.ytm_logo), "YouTube Music", Modifier.size(22.dp))
-                    } else {
-                        WaveIcon(Icons.Phone, size = 20.dp, tint = colors.content)
-                    }
-                }
-                androidx.compose.material3.DropdownMenu(
-                    expanded = picking,
-                    onDismissRequest = { picking = false },
-                    shape = RoundedCornerShape(16.dp),
-                    containerColor = colors.background,
-                ) {
-                    androidx.compose.material3.DropdownMenuItem(
-                        text = { Text("Local", color = colors.content) },
-                        leadingIcon = { WaveIcon(Icons.Phone, size = 20.dp, tint = colors.content) },
-                        trailingIcon = { if (!toAccount || !signedIn) WaveIcon(Icons.Check, size = 18.dp, tint = colors.accent) },
-                        onClick = { toAccount = false; picking = false },
-                    )
-                    androidx.compose.material3.DropdownMenuItem(
-                        text = { Text(if (signedIn) "YouTube Music" else "YouTube Music (sign in first)", color = if (signedIn) colors.content else colors.contentDim) },
-                        leadingIcon = {
-                            androidx.compose.foundation.Image(
-                                androidx.compose.ui.res.painterResource(com.ruskcoder.wavemusic.R.drawable.ytm_logo),
-                                null,
-                                Modifier.size(20.dp).graphicsLayer { alpha = if (signedIn) 1f else 0.4f },
-                            )
-                        },
-                        trailingIcon = { if (toAccount && signedIn) WaveIcon(Icons.Check, size = 18.dp, tint = colors.accent) },
-                        enabled = signedIn,
-                        onClick = { toAccount = true; picking = false },
-                    )
+            var bounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .then(Modifier.onGloballyPositioned { bounds = it.boundsInRoot() })
+                    .clip(CircleShape)
+                    .clickable {
+                        // The same frosted popup as the sort menu.
+                        menus.showPopup(bounds) {
+                            PopupLabel("Save to")
+                            PopupItem("On this phone", checked = home == PlaylistHome.Local, icon = Icons.Phone) { choose(PlaylistHome.Local); menus.dismissPopup() }
+                            PopupItem(
+                                if (signedIn) "YouTube Music" else "YouTube Music (sign in first)",
+                                checked = home == PlaylistHome.YouTube,
+                                enabled = signedIn,
+                                leading = { ServiceLogo(com.ruskcoder.wavemusic.R.drawable.ytm_logo, dim = !signedIn) },
+                            ) { choose(PlaylistHome.YouTube); menus.dismissPopup() }
+                            if (spotify) {
+                                PopupItem("Spotify", checked = home == PlaylistHome.Spotify, leading = { ServiceLogo(com.ruskcoder.wavemusic.R.drawable.spotify_logo) }) {
+                                    choose(PlaylistHome.Spotify)
+                                    menus.dismissPopup()
+                                }
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                when (home) {
+                    PlaylistHome.YouTube -> ServiceLogo(com.ruskcoder.wavemusic.R.drawable.ytm_logo, size = 22.dp)
+                    PlaylistHome.Spotify -> ServiceLogo(com.ruskcoder.wavemusic.R.drawable.spotify_logo, size = 22.dp)
+                    PlaylistHome.Local -> WaveIcon(Icons.Phone, size = 20.dp, tint = colors.content)
                 }
             }
         }
         DialogButtons("Create", text.isNotBlank(), onCancel = menus::dismissDialog, onConfirm = { submit() })
     }
+}
+
+/** A service's logo, in its own colours. */
+@Composable
+private fun ServiceLogo(res: Int, size: androidx.compose.ui.unit.Dp = 18.dp, dim: Boolean = false) {
+    androidx.compose.foundation.Image(
+        androidx.compose.ui.res.painterResource(res),
+        null,
+        Modifier.size(size).graphicsLayer { alpha = if (dim) 0.4f else 1f },
+    )
 }
 
 @Composable
@@ -709,7 +734,7 @@ fun AppController.askText(title: String, initial: String = "", confirm: String =
     }
 }
 
-fun AppController.confirm(title: String, message: String, confirm: String, onConfirm: () -> Unit) {
+fun AppController.confirm(title: String, message: String, confirm: String, destructive: Boolean = true, onConfirm: () -> Unit) {
     menus.showDialog {
         val colors = LocalWaveColors.current
         Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = colors.content)
@@ -718,7 +743,7 @@ fun AppController.confirm(title: String, message: String, confirm: String, onCon
         DialogButtons(confirm, true, onCancel = menus::dismissDialog, onConfirm = {
             menus.dismissDialog()
             onConfirm()
-        }, destructive = true)
+        }, destructive = destructive)
     }
 }
 
@@ -760,6 +785,14 @@ data class ExtraAction(val icon: Int, val label: String, val destructive: Boolea
  * on playback, not on the song). [lyricsTools] is the lyrics page's menu.
  */
 fun AppController.showSongMenu(song: Song, extras: List<ExtraAction> = emptyList(), inPlayer: Boolean = false, lyricsTools: Boolean = false) {
+    // A queued Spotify song not yet found on YouTube: its menu is for the match.
+    if (song.videoId.startsWith(com.ruskcoder.wavemusic.data.spotify.SPOTIFY_STUB)) {
+        spotifyTask("Couldn't find \"${song.title}\" on YouTube") {
+            val real = wave.spotify.youtubeForStub(song)
+            if (real == null) toast("No YouTube match for \"${song.title}\"") else showSongMenu(real, extras, inPlayer, lyricsTools)
+        }
+        return
+    }
     menus.show {
         val context = LocalContext.current
         MenuHeader(song.artUrl(), song.title, listOf(song.artist, song.album?.name).filterNotNull().filter { it.isNotBlank() }.joinToString(" • "))
@@ -863,6 +896,7 @@ private fun AppController.withAlbumSongs(album: AlbumItem, action: (List<Song>) 
 }
 
 fun AppController.showAlbumMenu(album: AlbumItem) {
+    if (isSpotify(album.id)) return showSpotifyMenu(album.id, album.title, itemSubtitle(album), album.thumbnail)
     menus.show {
         val context = LocalContext.current
         val libraryState by library.state.collectAsState()
@@ -936,7 +970,9 @@ private fun AppController.withPlaylistSongs(id: String, title: String, action: (
     }
 }
 
-fun AppController.showPlaylistMenu(item: PlaylistItem, owned: Boolean = false, songs: List<Song>? = null) {
+/** [saved]: a playlist someone else made, in the user's library. */
+fun AppController.showPlaylistMenu(item: PlaylistItem, owned: Boolean = false, songs: List<Song>? = null, saved: Boolean = false) {
+    if (isSpotify(item.id)) return showSpotifyMenu(item.id, item.title, item.subtitle, item.thumbnail)
     // Opens at once; without [songs] the tiles load them in the background (with a spinner).
     menus.show {
         val context = LocalContext.current
@@ -962,8 +998,107 @@ fun AppController.showPlaylistMenu(item: PlaylistItem, owned: Boolean = false, s
                     scope.launch { runCatching { library.deleteAccountPlaylist(item.id) }.onFailure { toast("Couldn't delete") } }
                 }
             }
+        } else if (saved) {
+            MenuRow(Icons.Trash, "Remove from library", destructive = true) {
+                menus.dismiss()
+                scope.launch {
+                    runCatching { library.removeSavedPlaylist(item.id) }
+                        .onSuccess { toast("Removed from library") }
+                        .onFailure { toast("Couldn't remove it") }
+                }
+            }
         }
-        MenuRow(Icons.Share, "Share") { menus.dismiss(); share(context, item.title, "https://music.youtube.com/playlist?list=${item.id}") }
+        ShareRow(
+            onShare = { shareYouTubePlaylist(item, owned, invite = false) },
+            onInvite = if (owned) ({ shareYouTubePlaylist(item, owned, invite = true) }) else null,
+        )
+    }
+}
+
+/** Share in a menu, and below it, for your own playlists, an invite that lets people add songs. */
+@Composable
+internal fun ShareRow(onShare: () -> Unit, onInvite: (() -> Unit)?) {
+    val app = com.ruskcoder.wavemusic.ui.nav.LocalApp.current
+    MenuRow(Icons.Share, "Share") { app.menus.dismiss(); onShare() }
+    if (onInvite != null) MenuRow(Icons.UserPlus, "Invite collaborators") { app.menus.dismiss(); onInvite() }
+}
+
+/**
+ * Shares a YouTube Music playlist, or with [invite] a link that lets people add songs to it. Your
+ * own private playlist can't be opened by anyone else, so it asks to make it Unlisted or Public first.
+ */
+private fun AppController.shareYouTubePlaylist(item: PlaylistItem, owned: Boolean, invite: Boolean) {
+    val id = item.id.removePrefix("VL")
+    fun go() = scope.launch {
+        if (!invite) return@launch share(wave, item.title, "https://music.youtube.com/playlist?list=$id")
+        runCatching { ytm.inviteLink(id) }
+            .onSuccess { link -> if (link == null) toast("YouTube Music didn't make an invite link") else share(wave, item.title, link) }
+            .onFailure { toast("Couldn't make an invite link") }
+    }
+    if (!owned) {
+        go()
+        return
+    }
+    scope.launch {
+        val privacy = runCatching { ytm.playlist(id).privacy }.getOrNull()
+        if (privacy != "PRIVATE") {
+            go()
+            return@launch
+        }
+        askPrivacy(item.title) { level ->
+            scope.launch {
+                runCatching { ytm.setPrivacy(id, level) }
+                    .onSuccess { go() }
+                    .onFailure { toast("Couldn't change who can see it") }
+            }
+        }
+    }
+}
+
+/** Asks whether to make a private playlist Unlisted or Public; [onChoose] gets UNLISTED or PUBLIC. */
+private fun AppController.askPrivacy(title: String, onChoose: (String) -> Unit) {
+    menus.showDialog {
+        val colors = LocalWaveColors.current
+        Text("\"$title\" is private", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = colors.content)
+        Spacer(Modifier.height(8.dp))
+        Text("Only you can open it. Make it Unlisted (anyone with the link) or Public to share it.", fontSize = 15.sp, color = colors.contentDim)
+        // Cancel on its own line at the right, the two choices together below it.
+        Box(Modifier.fillMaxWidth().padding(top = 14.dp), contentAlignment = Alignment.CenterEnd) {
+            Text(
+                "Cancel",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.contentDim,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = menus::dismissDialog)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            Text(
+                "Public",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.content,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(controlTint())
+                    .clickable { menus.dismissDialog(); onChoose("PUBLIC") }
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            )
+            Text(
+                "Unlisted",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onAccent,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(colors.accent)
+                    .clickable { menus.dismissDialog(); onChoose("UNLISTED") }
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            )
+        }
     }
 }
 
@@ -1003,8 +1138,34 @@ fun AppController.showLocalPlaylistMenu(playlist: Playlist, signedIn: Boolean) {
     }
 }
 
-/** Picks one or more playlists (or makes a new one) and adds [songs] to all of them. */
-fun AppController.showAddToPlaylist(songs: List<Song>) {
+/** Makes a playlist where [home] says, with [songs] in it. [known] as in [showAddToPlaylist]. */
+fun AppController.newPlaylist(
+    name: String,
+    home: PlaylistHome,
+    songs: List<Song> = emptyList(),
+    known: Map<String, String> = emptyMap(),
+    also: List<PlaylistTarget> = emptyList(),
+) {
+    if (home == PlaylistHome.Spotify) {
+        spotifyTask("Couldn't create $name") {
+            val made = wave.spotify.create(name)
+            if (songs.isEmpty()) toast("Created $name") else addToPlaylists(listOf(PlaylistTarget.Spotify(made.uri, name)) + also, songs, known)
+        }
+        return
+    }
+    scope.launch {
+        val target = library.createPlaylist(name, songs, home == PlaylistHome.YouTube)
+        if (songs.isEmpty()) return@launch toast("Created ${target.name}")
+        autoDownloadAdded(songs)
+        if (also.isEmpty()) toast("Added to ${target.name}") else addToPlaylists(also, songs, known, alreadyAdded = 1)
+    }
+}
+
+/**
+ * Picks one or more playlists (or makes a new one) and adds [songs] to all of them. [known] is the
+ * Spotify track of songs that came from there, by YouTube ID.
+ */
+fun AppController.showAddToPlaylist(songs: List<Song>, known: Map<String, String> = emptyMap()) {
     val selected = androidx.compose.runtime.mutableStateListOf<PlaylistTarget>()
     val toggle: (PlaylistTarget) -> Unit = { t -> if (t in selected) selected.remove(t) else selected.add(t) }
     menus.show(
@@ -1025,7 +1186,7 @@ fun AppController.showAddToPlaylist(songs: List<Song>) {
                     .background(colors.accent.copy(alpha = if (count > 0) 1f else 0.4f))
                     .clickable(enabled = count > 0) {
                         menus.dismiss()
-                        addToPlaylists(selected.toList(), songs)
+                        addToPlaylists(selected.toList(), songs, known)
                     }
                     .padding(vertical = 14.dp),
             )
@@ -1036,19 +1197,22 @@ fun AppController.showAddToPlaylist(songs: List<Song>) {
         MenuRow(Icons.Plus, "New playlist") {
             val also = selected.toList()
             menus.dismiss()
-            askNewPlaylist { name, toAccount ->
-                scope.launch {
-                    val target = library.createPlaylist(name, songs, toAccount)
-                    autoDownloadAdded(songs)
-                    if (also.isEmpty()) toast("Added to ${target.name}") else addToPlaylists(also, songs, alreadyAdded = 1)
-                }
-            }
+            askNewPlaylist { name, home -> newPlaylist(name, home, songs, known, also) }
         }
         if (state.accountPlaylists.isNotEmpty()) {
             MenuLabel("YouTube Music")
             state.accountPlaylists.filter { it.id != "LM" && it.id != "SE" }.forEach { p ->
                 val target = PlaylistTarget.Account(p.id, p.title)
                 PickRow(p.thumbnail, p.title, p.subtitle, checked = target in selected) { toggle(target) }
+            }
+        }
+        val spotify by wave.spotify.state.collectAsState()
+        val editable = spotify.playlists.filter { it.editable && !it.isBlend }
+        if (editable.isNotEmpty()) {
+            MenuLabel("Spotify")
+            editable.forEach { p ->
+                val target = PlaylistTarget.Spotify(p.uri, p.name)
+                PickRow(p.art, p.name, p.subtitle, checked = target in selected) { toggle(target) }
             }
         }
         if (state.playlists.isNotEmpty()) {
@@ -1066,10 +1230,54 @@ private fun AppController.autoDownloadAdded(songs: List<Song>) {
     if (wave.settings.state.value.downloadOnPlaylistAdd) wave.downloads.download(songs)
 }
 
+/**
+ * Adds [songs] to Spotify playlists, asking about any it can't be sure of. Returns the playlists
+ * that took them (or will, when there's a connection again).
+ */
+private suspend fun AppController.addToSpotify(targets: List<PlaylistTarget.Spotify>, songs: List<Song>, known: Map<String, String>): Set<PlaylistTarget> {
+    val spotify = wave.spotify
+    val tracks = ArrayList<String>()
+    val later = ArrayList<Song>()
+    val unsure = ArrayList<com.ruskcoder.wavemusic.data.spotify.SpotifyMatch>()
+    for (song in songs) {
+        val exact = known[song.videoId]
+        if (exact != null) {
+            tracks += exact
+            continue
+        }
+        try {
+            val match = spotify.spotifyFor(song)
+            if (match.track != null) tracks += match.track else unsure += match
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val offline = !com.ruskcoder.wavemusic.data.isOnline(wave)
+            if (!offline) return emptySet()
+            later += song
+        }
+    }
+    var left = 0
+    unsure.forEach { m -> (if (m.candidates.isEmpty()) null else askSpotify(m))?.let(tracks::add) ?: left++ }
+    if (left > 0) toast(if (left == 1) "1 song left out of Spotify" else "$left songs left out of Spotify")
+    if (tracks.isEmpty() && later.isEmpty()) return emptySet()
+    return targets.filterTo(HashSet<PlaylistTarget>()) { t ->
+        runCatching {
+            if (tracks.isNotEmpty()) spotify.add(t.uri, tracks)
+            later.forEach { spotify.addLater(t.uri, it) }
+        }.isSuccess
+    }
+}
+
 /** Adds [songs] to every target, then shows one toast for all of them. */
-private fun AppController.addToPlaylists(targets: List<PlaylistTarget>, songs: List<Song>, alreadyAdded: Int = 0) {
+private fun AppController.addToPlaylists(targets: List<PlaylistTarget>, songs: List<Song>, known: Map<String, String> = emptyMap(), alreadyAdded: Int = 0) {
     scope.launch {
-        val failed = targets.filter { t -> runCatching { library.addTo(t, songs) }.isFailure }
+        val onSpotify = targets.filterIsInstance<PlaylistTarget.Spotify>()
+        // Those that need no look-up go first, so a question about a match doesn't hold them up.
+        val failed = (targets - onSpotify.toSet()).filter { t -> runCatching { library.addTo(t, songs) }.isFailure }.toMutableList<PlaylistTarget>()
+        if (onSpotify.isNotEmpty()) {
+            val added = addToSpotify(onSpotify, songs, known)
+            failed += onSpotify - added
+        }
         if (failed.size < targets.size) autoDownloadAdded(songs)
         val added = targets.size - failed.size + alreadyAdded
         toast(
@@ -1085,17 +1293,23 @@ private fun AppController.addToPlaylists(targets: List<PlaylistTarget>, songs: L
 }
 
 @Composable
-private fun PickRow(art: String?, title: String, subtitle: String, checked: Boolean = false, onClick: () -> Unit) {
+internal fun PickRow(art: String?, title: String, subtitle: String, checked: Boolean = false, onClick: () -> Unit) {
     val colors = LocalWaveColors.current
+    // Laid out like a song row: same art, insets, text and highlight shape.
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = com.ruskcoder.wavemusic.ui.components.RowOuterInset)
+            .clip(RoundedCornerShape(com.ruskcoder.wavemusic.ui.components.RowRadius))
+            .clickable(onClick = onClick)
+            .padding(start = com.ruskcoder.wavemusic.ui.components.RowInset, top = com.ruskcoder.wavemusic.ui.components.RowInset, bottom = com.ruskcoder.wavemusic.ui.components.RowInset, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Artwork(art, Modifier.size(44.dp), RoundedCornerShape(8.dp))
+        Artwork(art, Modifier.size(52.dp), RoundedCornerShape(10.dp))
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.content, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, fontSize = 12.sp, color = colors.contentDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, fontSize = 16.sp, lineHeight = com.ruskcoder.wavemusic.ui.components.RowTitleLine.value.sp, fontWeight = FontWeight.SemiBold, color = colors.content, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, fontSize = 13.sp, lineHeight = com.ruskcoder.wavemusic.ui.components.RowSubtitleLine.value.sp, color = colors.contentDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(12.dp))
         Box(
