@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -159,8 +160,9 @@ internal fun SettingsRow(
 }
 
 @Composable
-internal fun ToggleRow(title: String, checked: Boolean, icon: Int? = null, description: String? = null, onChange: (Boolean) -> Unit) {
+internal fun ToggleRow(title: String, checked: Boolean, icon: Int? = null, description: String? = null, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     val colors = LocalWaveColors.current
+    Box(Modifier.alpha(if (enabled) 1f else 0.4f)) {
     SettingsRow(
         title = title,
         icon = icon,
@@ -169,6 +171,7 @@ internal fun ToggleRow(title: String, checked: Boolean, icon: Int? = null, descr
             Switch(
                 checked = checked,
                 onCheckedChange = onChange,
+                enabled = enabled,
                 colors = SwitchDefaults.colors(
                     checkedTrackColor = colors.accent,
                     checkedThumbColor = colors.onAccent,
@@ -177,8 +180,9 @@ internal fun ToggleRow(title: String, checked: Boolean, icon: Int? = null, descr
                 ),
             )
         },
-        onClick = { onChange(!checked) },
+        onClick = if (enabled) ({ onChange(!checked) }) else null,
     )
+    }
 }
 
 // ---- Home ----------------------------------------------------------------------------------------
@@ -246,12 +250,13 @@ fun SettingsHomeScreen(contentPadding: PaddingValues) {
             SettingsRow("Spotify", brand = com.ruskcoder.wavemusic.R.drawable.spotify_logo, chevron = true) { app.open(Route.Spotify) }
         }
         Group("Listening") {
+            SettingsRow("Appearance", Icons.Palette, chevron = true) { app.open(Route.Appearance) }
             SettingsRow("Playback", Icons.AudioLines, chevron = true) { app.open(Route.Playback) }
             SettingsRow("Downloads", Icons.Download, chevron = true) { app.open(Route.DownloadSettings) }
             SettingsRow("Lyrics", Icons.Lyrics, chevron = true) { app.open(Route.Lyrics) }
         }
         Group("Personalize") {
-            SettingsRow("Appearance", Icons.Palette, chevron = true) { app.open(Route.Appearance) }
+            SettingsRow("Recommended", Icons.Sparkles, chevron = true) { app.open(Route.Recommended) }
         }
         Group("Integrations") {
             SettingsRow("Scrobbling", Icons.TrendingUp, chevron = true) { app.open(Route.Scrobbling) }
@@ -309,16 +314,27 @@ fun AppearanceScreen(contentPadding: PaddingValues) {
                 settings.classicSkipIcons,
                 icon = Icons.SkipForward,
             ) { on -> app.player.updateSettings { it.copy(classicSkipIcons = on) } }
+            Text(
+                "Preview icons & animations",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = LocalWaveColors.current.contentDim,
+                modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 8.dp),
+            )
             com.ruskcoder.wavemusic.ui.player.TransportIconsPreview()
             SettingsRow("Player", Icons.Disc, chevron = true) { app.open(Route.PlayerAppearance) }
             SettingsRow("Mini player", Icons.Music, chevron = true) { app.open(Route.MiniPlayerAppearance) }
+            SettingsRow("Lyrics", Icons.Lyrics, chevron = true) { app.open(Route.LyricsAppearance) }
         }
-        Group("Home and library") {
+        Group("Songs") {
+            // With no accent there's nothing to match.
+            val hasAccent = settings.accentMode != com.ruskcoder.wavemusic.data.AccentMode.None
             ToggleRow(
-                "Moods & genres and Charts",
-                settings.showExplore,
-                icon = Icons.TrendingUp,
-            ) { on -> app.player.updateSettings { it.copy(showExplore = on) } }
+                "Match active song title with accent color",
+                settings.accentSongTitles && hasAccent,
+                icon = Icons.Music,
+                enabled = hasAccent,
+            ) { on -> app.player.updateSettings { it.copy(accentSongTitles = on) } }
         }
         Group("Playlists page") {
             // Grid or list, then how big.
@@ -336,7 +352,13 @@ fun AppearanceScreen(contentPadding: PaddingValues) {
     }
 }
 
-private class Choice(val label: String, val icon: Int? = null)
+private class Choice(
+    val label: String,
+    val icon: Int? = null,
+    /** A service's own logo, drawn in its colours in place of [icon]. */
+    val brand: Int? = null,
+    val enabled: Boolean = true,
+)
 
 /** Buttons side by side, one of them picked. */
 @Composable
@@ -348,19 +370,56 @@ private fun ChoiceButtons(choices: List<Choice>, selected: Int, modifier: Modifi
             Row(
                 Modifier
                     .weight(1f)
+                    .alpha(if (c.enabled) 1f else 0.4f)
                     .clip(RoundedCornerShape(18.dp))
                     .background(if (on) colors.accent else controlTint())
-                    .clickable { onPick(i) }
+                    .clickable(enabled = c.enabled) { onPick(i) }
                     .padding(vertical = 14.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (c.icon != null) {
+                if (c.brand != null) {
+                    androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(c.brand), null, Modifier.size(22.dp))
+                    Spacer(Modifier.width(8.dp))
+                } else if (c.icon != null) {
                     WaveIcon(c.icon, size = 20.dp, tint = if (on) colors.onAccent else colors.content)
                     Spacer(Modifier.width(8.dp))
                 }
                 Text(c.label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = if (on) colors.onAccent else colors.content)
             }
+        }
+    }
+}
+
+// ---- Recommended ---------------------------------------------------------------------------------
+
+@Composable
+fun RecommendedScreen(contentPadding: PaddingValues) {
+    val app = LocalApp.current
+    val settings by app.player.settings.collectAsStateWithLifecycle()
+    val spotify by app.wave.spotify.account.state.collectAsState()
+    // Spotify can only be picked, and only shows as picked, while signed in to it.
+    val useSpotify = settings.homeFeed == com.ruskcoder.wavemusic.data.HomeFeed.Spotify && spotify.signedIn
+    SettingsPage("Recommended", contentPadding) {
+        Group("Home feed") {
+            ChoiceButtons(
+                listOf(
+                    Choice("YT Music", brand = com.ruskcoder.wavemusic.R.drawable.ytm_logo),
+                    Choice("Spotify", brand = com.ruskcoder.wavemusic.R.drawable.spotify_logo, enabled = spotify.signedIn),
+                ),
+                selected = if (useSpotify) 1 else 0,
+                modifier = Modifier.padding(16.dp),
+            ) { i ->
+                val feed = if (i == 1) com.ruskcoder.wavemusic.data.HomeFeed.Spotify else com.ruskcoder.wavemusic.data.HomeFeed.YouTube
+                app.player.updateSettings { it.copy(homeFeed = feed) }
+            }
+        }
+        Group("Explore") {
+            ToggleRow(
+                "Moods & genres and Charts",
+                settings.showExplore,
+                icon = Icons.TrendingUp,
+            ) { on -> app.player.updateSettings { it.copy(showExplore = on) } }
         }
     }
 }

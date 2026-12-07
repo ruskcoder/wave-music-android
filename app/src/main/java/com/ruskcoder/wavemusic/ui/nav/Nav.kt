@@ -59,8 +59,10 @@ sealed interface Route {
     data object Lyrics : Route
     data object Backup : Route
     data object Appearance : Route
+    data object Recommended : Route
     data object PlayerAppearance : Route
     data object MiniPlayerAppearance : Route
+    data object LyricsAppearance : Route
     data object Playback : Route
     data object DownloadSettings : Route
     data object Accounts : Route
@@ -75,10 +77,10 @@ sealed interface Route {
     data object Scrobbling : Route
 
     /** Settings and login pages cover the tab bar. */
-    val fullScreen: Boolean get() = this is Settings || this is WhatsNew || this is WhatsNewEntry || this is Lyrics || this is Backup || this is Appearance || this is PlayerAppearance || this is MiniPlayerAppearance || this is Playback || this is Accounts || this is Developer || this is Login || this is Discord || this is DiscordLogin || this is Spotify || this is SpotifyLogin || this is Scrobbling
+    val fullScreen: Boolean get() = this is Settings || this is WhatsNew || this is WhatsNewEntry || this is Lyrics || this is Backup || this is Appearance || this is Recommended || this is PlayerAppearance || this is MiniPlayerAppearance || this is LyricsAppearance || this is Playback || this is Accounts || this is Developer || this is Login || this is Discord || this is DiscordLogin || this is Spotify || this is SpotifyLogin || this is Scrobbling
 
     /** Pages with their own player preview: the real player is hidden while they're open. */
-    val hidesPlayer: Boolean get() = this is PlayerAppearance || this is MiniPlayerAppearance
+    val hidesPlayer: Boolean get() = this is PlayerAppearance || this is MiniPlayerAppearance || this is LyricsAppearance
 
     /** Sign-in pages built on a WebView, which breaks when recorded into a haze layer. */
     val isWebView: Boolean get() = this is Login || this is DiscordLogin || this is SpotifyLogin

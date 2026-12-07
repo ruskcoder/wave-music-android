@@ -79,6 +79,7 @@ import com.ruskcoder.wavemusic.ui.Status
 import com.ruskcoder.wavemusic.ui.UiState
 import com.ruskcoder.wavemusic.ui.components.WaveIcon
 import com.ruskcoder.wavemusic.ui.theme.LocalWaveColors
+import androidx.compose.ui.graphics.toArgb
 
 /** The mini player's outline for a [MiniRounding]: a full pill, or a softly rounded card. */
 internal fun miniShape(rounding: MiniRounding): androidx.compose.ui.graphics.Shape =
@@ -471,7 +472,7 @@ private fun SongPill(
                 Box(Modifier.matchParentSize().background(on.scrim.copy(alpha = (on.scrim.alpha * background.tint / 0.42f).coerceIn(0f, 1f))))
             }
             // The plain fill underneath is all.
-            com.ruskcoder.wavemusic.data.BackgroundStyle.Solid -> Unit
+            com.ruskcoder.wavemusic.data.BackgroundStyle.Solid, com.ruskcoder.wavemusic.data.BackgroundStyle.Accent -> Unit
         }
         content()
     }
@@ -517,6 +518,21 @@ private fun SongArt(art: String?, fallback: String?, loading: Boolean, on: OnArt
     }
 }
 
+/**
+ * The theme's accent for the mini player's matched parts, or null to keep [OnArt.content] (the
+ * accent is None, or still white/black with no song colour to follow).
+ */
+@Composable
+private fun miniAccent(): Color? {
+    val settings by com.ruskcoder.wavemusic.ui.nav.LocalApp.current.player.settings.collectAsStateWithLifecycle()
+    if (settings.accentMode == com.ruskcoder.wavemusic.data.AccentMode.None) return null
+    // Whether there's a colour comes from where the accent is going, so a fade between two hues
+    // (which can pass through grey) doesn't flip it to plain white midway.
+    val target = com.ruskcoder.wavemusic.ui.theme.LocalAccentTarget.current ?: return null
+    val hsl = FloatArray(3).also { androidx.core.graphics.ColorUtils.colorToHSL(target.toArgb(), it) }
+    return LocalWaveColors.current.accent.takeIf { hsl[1] >= 0.05f }
+}
+
 /** Cover, title, artist and progress centred on the pill's height, then the song's buttons. */
 @Composable
 private fun SongStrip(
@@ -537,6 +553,11 @@ private fun SongStrip(
     artShape: androidx.compose.ui.graphics.Shape = CircleShape,
     showProgress: Boolean = true,
 ) {
+    val settings by com.ruskcoder.wavemusic.ui.nav.LocalApp.current.player.settings.collectAsStateWithLifecycle()
+    val accent = miniAccent()
+    val titleColor = accent?.takeIf { settings.miniAccentTitle } ?: on.content
+    val barColor = accent?.takeIf { settings.miniAccentProgress } ?: on.content.copy(alpha = 0.9f)
+    val playColor = accent?.takeIf { settings.miniAccentPlay } ?: on.content
     Row(modifier.fillMaxSize().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         SongArt(art, fallback, loading, on, artShape)
         Spacer(Modifier.width(12.dp))
@@ -546,7 +567,7 @@ private fun SongStrip(
                 fontSize = 15.sp,
                 lineHeight = 17.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = on.content,
+                color = titleColor,
                 maxLines = 1,
                 modifier = Modifier.basicMarquee(),
             )
@@ -570,7 +591,7 @@ private fun SongStrip(
                     .padding(end = 8.dp)
                     .height(2.5.dp)
                     .graphicsLayer { alpha = barAlpha },
-                color = on.content.copy(alpha = 0.9f),
+                color = barColor,
                 trackColor = on.content.copy(alpha = 0.18f),
                 gapSize = 0.dp,
                 drawStopIndicator = {},
@@ -585,7 +606,7 @@ private fun SongStrip(
                 .then(if (onTogglePlay != null) Modifier.clickable(onClick = onTogglePlay) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
-            PlayPauseIcon(isPlaying = playing, isEnded = ended, tint = on.content, size = 30.dp)
+            PlayPauseIcon(isPlaying = playing, isEnded = ended, tint = playColor, size = 30.dp)
         }
         Box(
             Modifier

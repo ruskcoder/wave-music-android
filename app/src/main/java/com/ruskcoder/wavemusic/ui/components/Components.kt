@@ -137,6 +137,7 @@ object Icons {
     val Clock = LucideR.drawable.lucide_ic_clock
     val FilePen = LucideR.drawable.lucide_ic_file_pen_line
     val TextSearch = LucideR.drawable.lucide_ic_text_search
+    val Grip = LucideR.drawable.lucide_ic_grip_vertical
 
     val PlayFilled = com.ruskcoder.wavemusic.R.drawable.wave_play_filled
     val PauseFilled = com.ruskcoder.wavemusic.R.drawable.wave_pause_filled

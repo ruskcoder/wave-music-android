@@ -1,7 +1,6 @@
 package com.ruskcoder.wavemusic.ui
 
 import android.graphics.Color
-import android.os.Build
 import android.os.Bundle
 import androidx.compose.ui.graphics.Color as ComposeColor
 import com.ruskcoder.wavemusic.data.AccentMode
@@ -38,16 +37,12 @@ class MainActivity : ComponentActivity() {
             }
 
             val ui by playerViewModel.ui.collectAsStateWithLifecycle()
+            // With nothing playing, an appearance preview's song stands in for the accent.
+            val previewArt by playerViewModel.previewArt.collectAsStateWithLifecycle()
             val seed: ComposeColor? = when (settings.accentMode) {
                 AccentMode.None -> null
-                AccentMode.Wallpaper ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        ComposeColor(getColor(android.R.color.system_accent1_500))
-                    } else {
-                        null
-                    }
                 // Monochrome until a song gives us a colour.
-                AccentMode.AlbumArt -> ui.artSeed?.let { ComposeColor(it) }
+                AccentMode.AlbumArt -> (ui.artAccent ?: previewArt?.accent.takeIf { ui.currentId == null })?.let { ComposeColor(it) }
                 AccentMode.Custom -> ComposeColor(settings.accentColor)
             }
 

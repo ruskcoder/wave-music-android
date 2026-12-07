@@ -59,6 +59,15 @@ android {
             // install an unsigned APK) and updates the debug install in place, keeping its data.
             signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
         }
+        // A copy of the release build that installs beside the real app ("Wave Demo"), with its
+        // own empty data: restore demo/wave-demo-backup.zip into it for README screenshots.
+        create("demo") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".demo"
+            versionNameSuffix = "-demo"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+        }
     }
 
     compileOptions {

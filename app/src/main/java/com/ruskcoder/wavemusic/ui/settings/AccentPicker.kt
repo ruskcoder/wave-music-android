@@ -1,6 +1,5 @@
 package com.ruskcoder.wavemusic.ui.settings
 
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,21 +61,12 @@ private val presets = listOf(
 /** "#E94F8A" for an ARGB int. */
 private fun hex(argb: Int) = String.format("#%06X", argb and 0xFFFFFF)
 
-/** Accent source as a 2×2 grid (the last cell picks a custom colour), then the background tint. */
+/** Accent source, two buttons per row (the last picks a custom colour). */
 @Composable
 fun AccentPicker(settings: SpeedSettings, hasArt: Boolean, onChange: ((SpeedSettings) -> SpeedSettings) -> Unit) {
     val colors = LocalWaveColors.current
     val app = LocalApp.current
-    val modes = AccentMode.entries.filter {
-        it != AccentMode.Wallpaper || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    }
-    val detail = when (settings.accentMode) {
-        AccentMode.None -> "Black and white only."
-        AccentMode.Wallpaper -> "Matches your wallpaper colors (Material You)."
-        AccentMode.AlbumArt ->
-            if (hasArt) "Follows the cover of the song playing." else "Follows the cover of the song playing. Play something to see it."
-        AccentMode.Custom -> "Your own color. Tap it to change."
-    }
+    val modes = AccentMode.entries
 
     Column(
         Modifier
@@ -89,10 +79,7 @@ fun AccentPicker(settings: SpeedSettings, hasArt: Boolean, onChange: ((SpeedSett
         Row(verticalAlignment = Alignment.CenterVertically) {
             WaveIcon(Icons.Palette, size = 22.dp, tint = colors.content)
             Spacer(Modifier.width(14.dp))
-            Column {
-                Text("Accent color", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = colors.content)
-                Text(detail, fontSize = 13.sp, color = colors.contentDim)
-            }
+            Text("Accent color", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = colors.content)
         }
 
         Spacer(Modifier.height(14.dp))
@@ -146,23 +133,6 @@ fun AccentPicker(settings: SpeedSettings, hasArt: Boolean, onChange: ((SpeedSett
                 }
             }
         }
-
-        Spacer(Modifier.height(16.dp))
-        val tintEnabled = settings.accentMode != AccentMode.None
-        Column(Modifier.alpha(if (tintEnabled) 1f else 0.4f)) {
-            Row {
-                Text("Background tint", fontSize = 14.sp, color = colors.content, modifier = Modifier.weight(1f))
-                Text("${(settings.surfaceTint * 100).toInt()}%", fontSize = 14.sp, color = colors.contentDim)
-            }
-            PillSlider(
-                value = settings.surfaceTint,
-                onValueChange = { v -> if (tintEnabled) onChange { it.copy(surfaceTint = v) } },
-                track = colors.content.copy(alpha = 0.12f),
-                fill = colors.accent,
-                thickness = 6.dp,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
     }
 }
 
@@ -205,7 +175,10 @@ private fun com.ruskcoder.wavemusic.ui.nav.AppController.pickColor(initial: Int,
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(28.dp).clip(CircleShape).background(Color(argb)))
             Spacer(Modifier.width(10.dp))
-            Text(hex(argb), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.content, modifier = Modifier.weight(1f))
+            Text(hex(argb), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.content)
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "Cancel",
                 fontSize = 15.sp,

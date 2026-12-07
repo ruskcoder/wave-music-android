@@ -80,6 +80,12 @@ private object HomeCache {
     val listState = androidx.compose.foundation.lazy.LazyListState()
 }
 
+/** How solid the top bar is over Home, 0–1, from its kept scroll position: right after switching back too. */
+internal fun homeBarSolid(fadePx: Float): Float {
+    val state = HomeCache.listState
+    return if (state.firstVisibleItemIndex > 0) 1f else (state.firstVisibleItemScrollOffset / fadePx).coerceIn(0f, 1f)
+}
+
 /** YouTube Music's home feed: quick picks, mixes, new releases. Personal when signed in. */
 @Composable
 fun HomeScreen(contentPadding: PaddingValues) {
@@ -87,12 +93,15 @@ fun HomeScreen(contentPadding: PaddingValues) {
     val retry = remember { Retry() }
     val library by app.library.state.collectAsState()
     val homeSettings by app.player.settings.collectAsState()
+    val spotifyAccount by app.wave.spotify.account.state.collectAsState()
+    // Spotify's recommendations only while signed in to it; YouTube Music's otherwise.
+    val useSpotify = homeSettings.homeFeed == com.ruskcoder.wavemusic.data.HomeFeed.Spotify && spotifyAccount.signedIn
     // Reload when the account changes, so the feed turns personal after signing in.
     val key = app.ytm.signedIn to library.accountPlaylists.size.coerceAtMost(1)
     val cached = HomeCache.page.takeIf { HomeCache.key == key }
     // Only fetched when there's nothing for this account yet, or on retry.
     // Nothing from this session: the feed saved on the phone shows at once while it refreshes.
-    val load = rememberLoad(key, retry, saved = { if (cached == null) app.ytm.saved { home() } else null }) {
+    val load = if (useSpotify) null else rememberLoad(key, retry, saved = { if (cached == null) app.ytm.saved { home() } else null }) {
         HomeCache.page.takeIf { HomeCache.key == key && retry.tick == 0 } ?: app.ytm.home().also {
             HomeCache.key = key
             HomeCache.page = it
@@ -107,10 +116,11 @@ fun HomeScreen(contentPadding: PaddingValues) {
     var continuation by remember(page) { mutableStateOf(if (page === HomeCache.page) HomeCache.continuation else page?.continuation) }
     var busy by remember { mutableStateOf(false) }
     val listState = HomeCache.listState
-    val spotifyHome = com.ruskcoder.wavemusic.ui.spotify.rememberSpotifyHome(retry.tick)
+    val spotifyHome = com.ruskcoder.wavemusic.ui.spotify.rememberSpotifyHome(useSpotify, retry.tick)
     // Pull to refresh: refetches the feed (the cached page stays up until the new one arrives).
     var refreshing by remember { mutableStateOf(false) }
     LaunchedEffect(page) { refreshing = false }
+    LaunchedEffect(spotifyHome) { if ((spotifyHome as? Load.Ready)?.refreshing != true) refreshing = false }
 
     LaunchedEffect(listState, page) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
@@ -167,9 +177,14 @@ fun HomeScreen(contentPadding: PaddingValues) {
                 }
             }
         }
-        spotifyShelves(spotifyHome, app)
-        when (load) {
-            Load.Loading -> item { LoadingState() }
+        if (useSpotify) {
+            when (spotifyHome) {
+                Load.Loading -> item { LoadingState() }
+                is Load.Failed -> item { ErrorState(spotifyHome.message, retry::retry) }
+                is Load.Ready -> spotifyShelves(spotifyHome.value, app)
+            }
+        } else when (load) {
+            null, Load.Loading -> item { LoadingState() }
             is Load.Failed -> item { ErrorState(load.message, retry::retry) }
             is Load.Ready -> {
                 sections.forEachIndexed { i, s ->

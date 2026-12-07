@@ -54,6 +54,8 @@ import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.hazeBlur
 import com.ruskcoder.wavemusic.ui.components.Icons
 import com.ruskcoder.wavemusic.ui.components.SongRow
+import com.ruskcoder.wavemusic.ui.components.RowRadius
+import sh.calvin.reorderable.ReorderableItem
 import com.ruskcoder.wavemusic.ui.components.rememberSheetDragState
 import com.ruskcoder.wavemusic.ui.components.sheetDragAll
 import com.ruskcoder.wavemusic.ui.menus.ExtraAction
@@ -190,6 +192,12 @@ fun QueueSheet(controller: QueueController, hazeState: HazeState) {
         // Drag the header down, or overscroll the list past its top, to close.
         val drag = rememberSheetDragState(onDismiss = controller::close)
         val listState = rememberLazyListState()
+        val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+        // Drag a row by its handle to move it; the list's rows are the queue's, in order.
+        val reorder = sh.calvin.reorderable.rememberReorderableLazyListState(listState) { from, to ->
+            app.player.moveInQueue(from.index, to.index)
+            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentFrequentTick)
+        }
         LaunchedEffect(open) {
             if (open && queue.index > 0) listState.scrollToItem((queue.index - 1).coerceAtLeast(0))
         }
@@ -280,22 +288,45 @@ fun QueueSheet(controller: QueueController, hazeState: HazeState) {
                     }
                 }
                 itemsIndexed(queue.songs, key = { i, _ -> keys[i] }) { i, song ->
-                    SongRow(
-                        song,
-                        modifier = Modifier.animateItem(),
-                        swipeActions = false,
-                        // The same song can be queued twice; only the entry playing now is current.
-                        current = i == queue.index,
-                        onClick = { app.player.playAt(i) },
-                        onMore = {
-                            val extras = buildList {
-                                if (i != queue.index) {
-                                    add(ExtraAction(Icons.Trash, "Remove from queue", destructive = true) { app.player.removeFromQueue(i) })
+                    ReorderableItem(reorder, key = keys[i]) { dragging ->
+                        val lift by androidx.compose.animation.core.animateFloatAsState(if (dragging) 1f else 0f, label = "queueLift")
+                        val playing = i == queue.index
+                        SongRow(
+                            song,
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    scaleX = 1f + 0.02f * lift
+                                    scaleY = 1f + 0.02f * lift
                                 }
-                            }
-                            app.showSongMenu(song, extras)
-                        },
-                    )
+                                .background(colors.content.copy(alpha = 0.08f * lift), RoundedCornerShape(RowRadius)),
+                            // The playing song can't be removed, so it doesn't swipe.
+                            swipeActions = !playing,
+                            onSwipeRemove = { app.player.removeFromQueue(i) },
+                            // The same song can be queued twice; only the entry playing now is current.
+                            current = playing,
+                            onClick = { app.player.playAt(i) },
+                            onMore = {
+                                val extras = buildList {
+                                    if (!playing) {
+                                        add(ExtraAction(Icons.Trash, "Remove from queue", destructive = true) { app.player.removeFromQueue(i) })
+                                    }
+                                }
+                                app.showSongMenu(song, extras)
+                            },
+                            trailing = {
+                                Box(
+                                    Modifier
+                                        .size(width = 40.dp, height = 44.dp)
+                                        .draggableHandle(
+                                            onDragStarted = { haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.GestureThresholdActivate) },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    com.ruskcoder.wavemusic.ui.components.WaveIcon(Icons.Grip, size = 20.dp, tint = colors.contentDim)
+                                }
+                            },
+                        )
+                    }
                 }
                 item { Box(Modifier.navigationBarsPadding()) }
             }

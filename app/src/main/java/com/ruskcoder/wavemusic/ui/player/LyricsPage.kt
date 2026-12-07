@@ -13,7 +13,15 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import dev.chrisbanes.haze.hazeSource
+import com.ruskcoder.wavemusic.ui.components.glass
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -135,6 +143,7 @@ internal fun LyricsPage(
     onClose: () -> Unit,
     onMenuClick: () -> Unit,
     onSeekTo: (Long) -> Unit,
+    style: LyricsStyle = LyricsStyle(),
 ) {
     BackHandler(onBack = onClose)
 
@@ -246,11 +255,106 @@ internal fun LyricsPage(
                 onDragStopped = { velocity -> settle(velocity) },
             ),
     ) {
-        val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val navBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val viewport = maxHeight
+        LyricsLayout(
+            state = state,
+            actions = actions,
+            style = style,
+            onClose = onClose,
+            onMenuClick = onMenuClick,
+            showResync = !following && isSynced,
+            onResync = { following = true },
+        ) { extraTop ->
+            when (val r = shown) {
+                null -> CircularWavyProgressIndicator(
+                    color = Foreground,
+                    modifier = Modifier.size(44.dp).align(Alignment.Center),
+                )
 
-        Column(Modifier.fillMaxSize()) {
+                LyricsResult.NotFound -> Text(
+                    "No lyrics found for this song",
+                    style = HeaderArtistStyle,
+                    color = Foreground.copy(alpha = 0.72f),
+                    modifier = Modifier.align(Alignment.Center),
+                )
+
+                is LyricsResult.Synced -> SyncedLyrics(
+                    lines = r.lines,
+                    romanized = romanized,
+                    romanizedOnly = romanizeOnly,
+                    // A positive offset lights each line up that much sooner.
+                    positionMs = (state.sliderPosition ?: state.position) + edit.offsetMs,
+                    isPlaying = state.isPlaying && state.sliderPosition == null,
+                    topPadding = viewport * 0.12f + extraTop,
+                    bottomPadding = viewport * 0.45f,
+                    following = following,
+                    onLineClick = { line ->
+                        line.timeMs?.let { onSeekTo((it - edit.offsetMs).coerceAtLeast(0)) }
+                        following = true
+                    },
+                    modifier = Modifier.nestedScroll(listConnection),
+                )
+
+                is LyricsResult.Plain -> PlainLyrics(
+                    lines = r.lines,
+                    romanized = romanized,
+                    romanizedOnly = romanizeOnly,
+                    topPadding = 24.dp + extraTop,
+                    modifier = Modifier.nestedScroll(listConnection),
+                )
+            }
+        }
+    }
+}
+
+/** How the lyrics page looks, from Appearance > Lyrics. */
+internal data class LyricsStyle(
+    val header: Boolean = true,
+    val slider: com.ruskcoder.wavemusic.data.PlayerSliderStyle = com.ruskcoder.wavemusic.data.PlayerSliderStyle.Wavy,
+    val thickness: Int = 5,
+    val playButton: com.ruskcoder.wavemusic.data.PlayButtonStyle = com.ruskcoder.wavemusic.data.PlayButtonStyle.Icon,
+    val sliderAccent: Boolean = true,
+    val playAccent: Boolean = false,
+    val textAccent: Boolean = false,
+)
+
+/** The lyrics page's style; synced parts take the player's settings instead of their own. */
+internal fun com.ruskcoder.wavemusic.data.SpeedSettings.lyricsStyle() = LyricsStyle(
+    header = lyricsHeader,
+    slider = if (lyricsSliderSync) playerSlider else lyricsSlider,
+    thickness = if (lyricsSliderSync) playerSliderThickness else lyricsSliderThickness,
+    playButton = if (lyricsPlaySync) playButton else lyricsPlayButton,
+    sliderAccent = if (lyricsSliderSync) playerSliderAccent else lyricsSliderAccent,
+    playAccent = if (lyricsPlaySync) playerMatchAccent else lyricsPlayAccent,
+    textAccent = lyricsAccentText,
+)
+
+/** The colour the sung line lights up in: white, or the accent with "Match lyrics color with accent". */
+private val LocalLyricColor = androidx.compose.runtime.compositionLocalOf { Foreground }
+
+/**
+ * The lyrics page's layout, shared by the page and its settings preview: the song header (or, with
+ * it off, back and menu buttons floating over the lyrics), the [lyrics] themselves, then the seek
+ * bar and play button. [lyrics] gets the extra top padding to leave for the floating buttons.
+ */
+@Composable
+private fun LyricsLayout(
+    state: V8State,
+    actions: V8Actions,
+    style: LyricsStyle,
+    onClose: () -> Unit,
+    onMenuClick: () -> Unit,
+    showResync: Boolean,
+    onResync: () -> Unit,
+    lyrics: @Composable androidx.compose.foundation.layout.BoxScope.(extraTop: androidx.compose.ui.unit.Dp) -> Unit,
+) {
+    val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val accent = playerAccent()?.first
+    // The floating buttons blur the lyrics scrolling under them.
+    val lyricsHaze = dev.chrisbanes.haze.rememberHazeState()
+    Column(Modifier.fillMaxSize()) {
+        if (style.header) {
             LyricsHeader(
                 artworkUrl = state.artworkUrl,
                 title = state.title,
@@ -259,104 +363,123 @@ internal fun LyricsPage(
                 onMenuClick = onMenuClick,
                 modifier = Modifier.padding(top = statusBar + 12.dp, start = 8.dp, end = 8.dp, bottom = 8.dp),
             )
+        }
 
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                when (val r = shown) {
-                    null -> CircularWavyProgressIndicator(
-                        color = Foreground,
-                        modifier = Modifier.size(44.dp).align(Alignment.Center),
-                    )
-
-                    LyricsResult.NotFound -> Text(
-                        "No lyrics found for this song",
-                        style = HeaderArtistStyle,
-                        color = Foreground.copy(alpha = 0.72f),
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-
-                    is LyricsResult.Synced -> SyncedLyrics(
-                        lines = r.lines,
-                        romanized = romanized,
-                        romanizedOnly = romanizeOnly,
-                        // A positive offset lights each line up that much sooner.
-                        positionMs = (state.sliderPosition ?: state.position) + edit.offsetMs,
-                        isPlaying = state.isPlaying && state.sliderPosition == null,
-                        topPadding = viewport * 0.12f,
-                        bottomPadding = viewport * 0.45f,
-                        following = following,
-                        onLineClick = { line ->
-                            line.timeMs?.let { onSeekTo((it - edit.offsetMs).coerceAtLeast(0)) }
-                            following = true
-                        },
-                        modifier = Modifier.nestedScroll(listConnection),
-                    )
-
-                    is LyricsResult.Plain -> PlainLyrics(
-                        lines = r.lines,
-                        romanized = romanized,
-                        romanizedOnly = romanizeOnly,
-                        modifier = Modifier.nestedScroll(listConnection),
-                    )
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            // Without the header the lyrics run up to the top, under the floating buttons.
+            Box(Modifier.fillMaxSize().then(if (style.header) Modifier else Modifier.hazeSource(lyricsHaze))) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalLyricColor provides (accent.takeIf { style.textAccent } ?: Foreground),
+                ) {
+                    lyrics(if (style.header) 0.dp else statusBar + 40.dp)
                 }
             }
-
-            // The full player's seek bar and play button.
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 24.dp, end = 24.dp, bottom = navBar + 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                val safeDuration = if (state.duration <= 0L) 0f else state.duration.toFloat()
-                val shown = state.sliderPosition ?: state.position
-                V8FlatSlider(
-                    value = shown.toFloat().coerceIn(0f, safeDuration),
-                    valueRange = 0f..safeDuration,
-                    activeColor = Foreground,
-                    inactiveColor = Foreground.copy(alpha = 0.2f),
-                    bufferedValue = state.buffered.toFloat().coerceIn(0f, safeDuration),
-                    bufferedColor = Foreground.copy(alpha = 0.12f),
-                    trackHeight = state.sliderThickness.dp,
-                    style = state.sliderStyle,
-                    playing = state.isPlaying,
-                    onValueChange = { actions.onSliderValueChange(it.toLong()) },
-                    onValueChangeFinished = actions.onSliderValueChangeFinished,
-                    enabled = safeDuration > 0f,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                    Text(makeTimeString(shown), style = LabelMedium, color = Foreground)
+            if (!style.header) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = statusBar + 12.dp, start = 16.dp, end = 16.dp),
+                ) {
+                    FloatingLyricsButton(lyricsHaze, R.drawable.immersive_expand_more, "Close lyrics", 30.dp, onClose)
                     Spacer(Modifier.weight(1f))
-                    Text(
-                        if (state.duration > 0L) makeTimeString(state.duration) else "",
-                        style = LabelMedium,
-                        color = Foreground,
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    V8PlayButton(
-                        isLoading = state.isLoading,
-                        isEnded = state.isEnded,
-                        isPlaying = state.isPlaying,
-                        onClick = actions.onPlayPauseClick,
-                    )
-                    // Scrolled away from the sung line: back to following the song.
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = !following && isSynced,
-                        enter = androidx.compose.animation.fadeIn(),
-                        exit = androidx.compose.animation.fadeOut(),
-                        modifier = Modifier.align(Alignment.CenterEnd),
-                    ) {
-                        FooterPill(icon = com.ruskcoder.wavemusic.ui.components.Icons.Refresh, label = "Resync", onClick = { following = true })
-                    }
+                    FloatingLyricsButton(lyricsHaze, R.drawable.immersive_more_vert, "More options", 24.dp, onMenuClick)
                 }
             }
         }
+
+        // The full player's seek bar and play button.
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 24.dp, end = 24.dp, bottom = navBar + 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            val safeDuration = if (state.duration <= 0L) 0f else state.duration.toFloat()
+            val shown = state.sliderPosition ?: state.position
+            V8FlatSlider(
+                value = shown.toFloat().coerceIn(0f, safeDuration),
+                valueRange = 0f..safeDuration,
+                activeColor = accent.takeIf { style.sliderAccent } ?: Foreground,
+                inactiveColor = Foreground.copy(alpha = 0.2f),
+                bufferedValue = state.buffered.toFloat().coerceIn(0f, safeDuration),
+                bufferedColor = Foreground.copy(alpha = 0.12f),
+                trackHeight = style.thickness.dp,
+                style = style.slider,
+                playing = state.isPlaying,
+                onValueChange = { actions.onSliderValueChange(it.toLong()) },
+                onValueChangeFinished = actions.onSliderValueChangeFinished,
+                enabled = safeDuration > 0f,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Text(makeTimeString(shown), style = LabelMedium, color = Foreground)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    if (state.duration > 0L) makeTimeString(state.duration) else "",
+                    style = LabelMedium,
+                    color = Foreground,
+                )
+            }
+            Spacer(Modifier.height(if (style.playButton == com.ruskcoder.wavemusic.data.PlayButtonStyle.Icon) 4.dp else 10.dp))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                V8PlayButton(
+                    isLoading = state.isLoading,
+                    isEnded = state.isEnded,
+                    isPlaying = state.isPlaying,
+                    onClick = actions.onPlayPauseClick,
+                    style = style.playButton,
+                    matchAccent = style.playAccent,
+                )
+                // Scrolled away from the sung line: back to following the song.
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showResync,
+                    enter = androidx.compose.animation.fadeIn(),
+                    exit = androidx.compose.animation.fadeOut(),
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                ) {
+                    FooterPill(icon = com.ruskcoder.wavemusic.ui.components.Icons.Refresh, label = "Resync", onClick = onResync)
+                }
+            }
+        }
+    }
+}
+
+/** A round button of frosted glass floating over the lyrics when the header is off. */
+@Composable
+private fun FloatingLyricsButton(
+    haze: dev.chrisbanes.haze.HazeState,
+    icon: Int,
+    description: String,
+    iconSize: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+) {
+    val glass = remember {
+        dev.chrisbanes.haze.blur.HazeBlurStyle {
+            blurRadius(18.dp)
+            noiseFactor(0.03f)
+            backgroundColor(Color.Black)
+            colorEffects(listOf(dev.chrisbanes.haze.blur.HazeColorEffect.tint(Color.White.copy(alpha = 0.12f))))
+            fallbackColorEffect(dev.chrisbanes.haze.blur.HazeColorEffect.tint(Color.White.copy(alpha = 0.16f)))
+        }
+    }
+    Box(
+        Modifier
+            .size(44.dp)
+            .clip(androidx.compose.foundation.shape.CircleShape)
+            .glass(haze, glass)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = description,
+            tint = Foreground,
+            modifier = Modifier.size(iconSize),
+        )
     }
 }
 
@@ -534,13 +657,14 @@ private fun LyricLineText(
     val ranges = remember(text, words) { words?.let { wordRanges(text, it) } }
     val wordMode = ranges != null
     val dim = Foreground.copy(alpha = 0.42f)
+    val lit = LocalLyricColor.current
     val color by animateColorAsState(
-        targetValue = if (active && !wordMode) Foreground else dim,
+        targetValue = if (active && !wordMode) lit else dim,
         animationSpec = tween(LyricGlideMs, easing = LyricEase),
         label = "lyricColor",
     )
     val romanColor by animateColorAsState(
-        targetValue = if (active) Foreground else dim,
+        targetValue = if (active) lit else dim,
         animationSpec = tween(LyricGlideMs, easing = LyricEase),
         label = "lyricRomanColor",
     )
@@ -576,7 +700,7 @@ private fun LyricLineText(
                 Text(
                     text,
                     style = LyricStyle,
-                    color = Foreground,
+                    color = lit,
                     modifier = Modifier
                         .graphicsLayer { alpha = fill }
                         .drawWithContent {
@@ -633,9 +757,15 @@ private fun sungPath(layout: TextLayoutResult, ranges: List<IntRange>, words: Li
 }
 
 @Composable
-private fun PlainLyrics(lines: List<LyricLine>, romanized: List<String?>?, romanizedOnly: Boolean, modifier: Modifier = Modifier) {
+private fun PlainLyrics(
+    lines: List<LyricLine>,
+    romanized: List<String?>?,
+    romanizedOnly: Boolean,
+    modifier: Modifier = Modifier,
+    topPadding: androidx.compose.ui.unit.Dp = 24.dp,
+) {
     LazyColumn(
-        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 48.dp),
+        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = topPadding, bottom = 48.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = modifier
             .fillMaxSize()
@@ -671,3 +801,144 @@ private fun Modifier.fadingEdges(): Modifier =
                 blendMode = BlendMode.DstIn,
             )
         }
+
+// ---- Settings preview -------------------------------------------------------------------------
+
+/** Made-up lyrics for the settings preview, timed a few seconds apart. */
+private val PreviewLyrics = listOf(
+    "Headlights humming on the empty road",
+    "Counting every star the night has sold",
+    "You turn the radio up, I turn it down",
+    "We drive until the city's out of sound",
+    "Hold on, the morning's coming slow",
+    "Hold on, there's nowhere else to go",
+    "Every mile a little more our own",
+    "Every song a way of coming home",
+    "So keep the windows open wide",
+    "Let the summer in, let it ride",
+).mapIndexed { i, text -> LyricLine(timeMs = i * 4_000L, text = text) }
+
+/**
+ * Appearance settings' live preview of the lyrics page: the page as it would look with
+ * [settings], laid out at the phone's own size and scaled down to fit, over the player's
+ * background, with made-up lyrics. Only its play button responds, flipping [playing].
+ */
+@Composable
+internal fun LyricsAppearancePreview(
+    ui: UiState,
+    settings: com.ruskcoder.wavemusic.data.SpeedSettings,
+    playing: Boolean,
+    onTogglePlay: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+    val screenW = with(density) { window.width.toDp() }.coerceAtLeast(1.dp)
+    val screenH = with(density) { window.height.toDp() }.coerceAtLeast(1.dp)
+
+    var playBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    var overlayOrigin by remember { mutableStateOf(Offset.Zero) }
+    val reportPlay = remember { { r: androidx.compose.ui.geometry.Rect -> playBounds = r } }
+    val duration = ui.durationMs.takeIf { it > 0 } ?: 213_000L
+    // The fourth line is the one being sung.
+    val position = PreviewLyrics[3].timeMs!! + 1_000L
+    val state = V8State(
+        isVideo = false,
+        videoOn = false,
+        videoLoading = false,
+        videoPlayer = null,
+        videoAspect = 16f / 9f,
+        title = ui.title ?: "Song title",
+        artists = ui.artist ?: "Artist",
+        subtitle = ui.queueName ?: "Playlist",
+        artworkUrl = ui.artworkUrl,
+        isEnded = false,
+        isPlaying = playing,
+        isLoading = false,
+        canSkipPrevious = true,
+        canSkipNext = true,
+        sliderPosition = null,
+        position = (duration * 0.33f).toLong(),
+        buffered = (duration * 0.6f).toLong(),
+        duration = duration,
+        codecLabel = null,
+        stackCurrent = StackCard("preview", ui.artworkUrl),
+        stackPrevious = null,
+        stackNext = emptyList(),
+        stackController = remember { ArtworkStackController() },
+    )
+    val actions = V8Actions(
+        onMenuClick = {},
+        onArtistClick = {},
+        onPreviousClick = {},
+        onNextClick = {},
+        onPlayPauseClick = {},
+        onSliderValueChange = {},
+        onSliderValueChangeFinished = {},
+        onVideoToggle = {},
+        onFullscreen = {},
+        onSwipeNext = {},
+        onSwipePrevious = {},
+    )
+    BoxWithConstraints(
+        modifier
+            .aspectRatio(screenW / screenH)
+            .clip(RoundedCornerShape(24.dp)),
+    ) {
+        val scale = maxWidth / screenW
+        Box(
+            Modifier.layout { measurable, constraints ->
+                val placeable = measurable.measure(
+                    androidx.compose.ui.unit.Constraints.fixed(screenW.roundToPx(), screenH.roundToPx()),
+                )
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    placeable.placeWithLayer(0, 0) {
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = TransformOrigin(0f, 0f)
+                    }
+                }
+            },
+        ) {
+            FullPlayerBackground(ui, settings)
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.material3.LocalContentColor provides Foreground,
+                LocalPreviewPlayBounds provides reportPlay,
+            ) {
+                LyricsLayout(
+                    state = state,
+                    actions = actions,
+                    style = settings.lyricsStyle(),
+                    onClose = {},
+                    onMenuClick = {},
+                    showResync = false,
+                    onResync = {},
+                ) { extraTop ->
+                    SyncedLyrics(
+                        lines = PreviewLyrics,
+                        romanized = null,
+                        romanizedOnly = false,
+                        positionMs = position,
+                        isPlaying = false,
+                        topPadding = screenH * 0.12f + extraTop,
+                        bottomPadding = screenH * 0.45f,
+                        following = true,
+                        onLineClick = {},
+                    )
+                }
+            }
+        }
+        // Over everything: takes every touch, so only the play button does anything.
+        val tapToggle by androidx.compose.runtime.rememberUpdatedState(onTogglePlay)
+        Box(
+            Modifier
+                .matchParentSize()
+                .onGloballyPositioned { overlayOrigin = it.boundsInRoot().topLeft }
+                .pointerInput(Unit) {
+                    detectTapGestures { tap ->
+                        if (playBounds.contains(tap + overlayOrigin)) tapToggle()
+                    }
+                },
+        )
+    }
+}

@@ -128,15 +128,22 @@ private object SpotifyHomeCache {
     var shelves: List<SpotifyShelf> = emptyList()
 }
 
-/** Spotify's home rows (made for you, jump back in); empty when off, signed out or not loaded. */
+/**
+ * Spotify's home rows (made for you, jump back in) while [enabled]: the rows saved on the phone
+ * show at once, then the fresh ones. Loading until there are rows; Failed if none could be had.
+ */
 @Composable
-fun rememberSpotifyHome(refresh: Int): List<SpotifyShelf> {
+fun rememberSpotifyHome(enabled: Boolean, refresh: Int): Load<List<SpotifyShelf>> {
     val app = LocalApp.current
     val account by app.wave.spotify.account.state.collectAsState()
-    val user = account.profile?.username?.takeIf { account.showHome && !account.expired }
+    val user = account.profile?.username?.takeIf { enabled && !account.expired }
     var shelves by remember(user) { mutableStateOf(if (user != null && SpotifyHomeCache.user == user) SpotifyHomeCache.shelves else user?.let { app.wave.spotify.api.savedHome() }.orEmpty()) }
+    var failed by remember(user) { mutableStateOf<String?>(null) }
+    var fetching by remember(user) { mutableStateOf(false) }
     LaunchedEffect(user, refresh) {
         if (user == null || (refresh == 0 && SpotifyHomeCache.user == user)) return@LaunchedEffect
+        failed = null
+        fetching = true
         try {
             shelves = app.wave.spotify.api.home()
             SpotifyHomeCache.user = user
@@ -145,9 +152,18 @@ fun rememberSpotifyHome(refresh: Int): List<SpotifyShelf> {
             throw e
         } catch (e: Exception) {
             android.util.Log.w("WaveSpotify", "Home rows didn't load", e)
+            failed = "Couldn't load Spotify's recommendations"
+        } finally {
+            fetching = false
         }
     }
-    return shelves
+    val error = failed
+    return when {
+        shelves.isNotEmpty() -> Load.Ready(shelves, refreshing = fetching)
+        error != null -> Load.Failed(error)
+        account.expired -> Load.Failed("Sign in to Spotify again")
+        else -> Load.Loading
+    }
 }
 
 fun LazyListScope.spotifyShelves(shelves: List<SpotifyShelf>, app: AppController) = shelves.forEachIndexed { i, shelf ->
@@ -183,7 +199,6 @@ fun SpotifySettingsScreen(contentPadding: PaddingValues) {
         if (account.signedIn) {
             Group("Sync") {
                 ToggleRow("Like songs on Spotify too", account.syncLikes, icon = Icons.Heart) { spotify.account.setSyncLikes(it) }
-                ToggleRow("Spotify rows on Home", account.showHome, icon = Icons.Sparkles) { spotify.account.setShowHome(it) }
                 val settings by app.player.settings.collectAsState()
                 ToggleRow("Liked songs auto playlist", settings.showSpotifyLiked, icon = Icons.Heart) { on -> app.player.updateSettings { it.copy(showSpotifyLiked = on) } }
                 SettingsRow(if (state.syncing) "Refreshing…" else "Refresh library", Icons.Refresh) { app.spotifyTask("Couldn't refresh") { spotify.refresh() } }

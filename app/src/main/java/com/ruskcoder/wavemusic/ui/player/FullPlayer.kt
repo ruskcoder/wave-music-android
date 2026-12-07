@@ -78,7 +78,9 @@ import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -133,6 +135,43 @@ import kotlinx.coroutines.delay
  */
 
 internal val Foreground = Color.White
+
+/**
+ * The accent for the player, and a dark ink to put on it: the accent's hue, kept light for the
+ * dark player in either theme. Null to stay white (the accent is None, or there's no colour to
+ * follow yet). The seek bar and play button follow it with [seekBarAccent] and [playButtonAccent].
+ */
+@Composable
+internal fun playerAccent(): Pair<Color, Color>? {
+    val settings by LocalApp.current.player.settings.collectAsStateWithLifecycle()
+    if (settings.accentMode == com.ruskcoder.wavemusic.data.AccentMode.None) return null
+    // Built from where the accent is going and faded here, so a change of song fades smoothly
+    // (the theme's own mid-fade accent can go grey between two hues, which read as no colour).
+    val target = com.ruskcoder.wavemusic.ui.theme.LocalAccentTarget.current
+    val tones = target?.let { accent ->
+        val hsl = FloatArray(3).also { androidx.core.graphics.ColorUtils.colorToHSL(accent.toArgb(), it) }
+        if (hsl[1] < 0.05f) return@let null
+        val s = hsl[1].coerceAtMost(0.85f)
+        fun tone(l: Float) = Color(androidx.core.graphics.ColorUtils.HSLToColor(floatArrayOf(hsl[0], s, l)))
+        tone(0.74f) to tone(0.12f)
+    } ?: (Foreground to Color.Black)
+    val light by androidx.compose.animation.animateColorAsState(tones.first, androidx.compose.animation.core.tween(450), label = "playerAccent")
+    val ink by androidx.compose.animation.animateColorAsState(tones.second, androidx.compose.animation.core.tween(450), label = "playerAccentInk")
+    return light to ink
+}
+
+/** [playerAccent] for the play button: only while its "Match with accent color" is on. */
+@Composable
+internal fun playButtonAccent(): Pair<Color, Color>? {
+    val settings by LocalApp.current.player.settings.collectAsStateWithLifecycle()
+    return if (settings.playerMatchAccent) playerAccent() else null
+}
+/** [playerAccent] for the player's seek bar: only while its "Match with accent color" is on. */
+@Composable
+internal fun seekBarAccent(): Color? {
+    val settings by LocalApp.current.player.settings.collectAsStateWithLifecycle()
+    return if (settings.playerSliderAccent) playerAccent()?.first else null
+}
 private val SecondaryForeground = Foreground.copy(alpha = 0.72f)
 
 // ArchiveTune's preference defaults.
@@ -617,6 +656,7 @@ fun FullPlayer(ui: UiState, viewModel: PlayerViewModel, onCollapse: () -> Unit) 
                     onSeekTo = { ms ->
                         if (ui.durationMs > 0) viewModel.seekTo((ms.toFloat() / ui.durationMs).coerceIn(0f, 1f))
                     },
+                    style = appSettings.lyricsStyle(),
                 )
             }
         }
@@ -1153,7 +1193,7 @@ private fun V8PlaybackProgress(
         V8FlatSlider(
             value = safeValue,
             valueRange = 0f..safeDuration.coerceAtLeast(0f),
-            activeColor = Foreground,
+            activeColor = seekBarAccent() ?: Foreground,
             inactiveColor = Foreground.copy(alpha = 0.2f),
             bufferedValue = safeBuffered,
             // Drawn over the unplayed track: together they come to about 0.3 alpha.
@@ -1322,6 +1362,8 @@ internal fun V8PlayButton(
     isPlaying: Boolean,
     onClick: () -> Unit,
     style: com.ruskcoder.wavemusic.data.PlayButtonStyle = com.ruskcoder.wavemusic.data.PlayButtonStyle.Icon,
+    /** Take the accent colour; null follows the player's "Match with accent color". */
+    matchAccent: Boolean? = null,
 ) {
     val haptic = LocalHapticFeedback.current
     val filled = style != com.ruskcoder.wavemusic.data.PlayButtonStyle.Icon
@@ -1338,14 +1380,20 @@ internal fun V8PlayButton(
         animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
         label = "playCorner",
     )
-    val content = if (filled) Color.Black else Foreground
+    // Filled styles: the fill takes the accent and the icon a dark ink on it. Icon style: the
+    // icon itself takes the accent.
+    val accent = if (matchAccent == null) playButtonAccent() else playerAccent().takeIf { matchAccent }
+    val fillColor by androidx.compose.animation.animateColorAsState(accent?.first ?: Foreground, label = "playFill")
+    val inkColor by androidx.compose.animation.animateColorAsState(accent?.second ?: Color.Black, label = "playInk")
+    val iconColor by androidx.compose.animation.animateColorAsState(accent?.first ?: Foreground, label = "playIcon")
+    val content = if (filled) inkColor else iconColor
     Surface(
         onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             onClick()
         },
         shape = if (filled) RoundedCornerShape(corner) else CircleShape,
-        color = if (filled) Foreground else Color.Transparent,
+        color = if (filled) fillColor else Color.Transparent,
         contentColor = content,
         modifier = Modifier
             .size(size)
@@ -1384,8 +1432,9 @@ internal fun V8PlayButton(
                         else -> "Play"
                     },
                     transitionSpec = {
-                        (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)) togetherWith
-                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)))
+                        // A true crossfade: the old word fades out while the new one fades in.
+                        (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) togetherWith
+                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(220)))
                             .using(androidx.compose.animation.SizeTransform(clip = false) { _, _ -> spring(dampingRatio = 1f, stiffness = 600f) })
                     },
                     contentAlignment = Alignment.CenterStart,
@@ -1690,7 +1739,7 @@ private fun DrawScope.drawClassicTrack(
     }
     drawLine(activeColor, Offset(0f, cy), Offset(x, cy), stroke, StrokeCap.Round)
     val radius = maxOf(8.dp.toPx(), stroke / 2f + 4.dp.toPx())
-    drawCircle(Foreground, radius, Offset(x, cy))
+    drawCircle(activeColor, radius, Offset(x, cy))
 }
 
 private fun DrawScope.drawTrack(
@@ -2034,15 +2083,15 @@ private fun LoopPill() {
     val app = LocalApp.current
     val mode by app.player.loopMode.collectAsStateWithLifecycle()
     when (mode) {
-        com.ruskcoder.wavemusic.ui.LoopMode.Off -> FooterPill(com.composables.icons.lucide.R.drawable.lucide_ic_repeat, "No Loop", onClick = app.player::cycleLoop, tint = Color.White.copy(alpha = 0.5f))
-        com.ruskcoder.wavemusic.ui.LoopMode.All -> FooterPill(com.composables.icons.lucide.R.drawable.lucide_ic_repeat, "List", onClick = app.player::cycleLoop)
-        com.ruskcoder.wavemusic.ui.LoopMode.One -> FooterPill(com.composables.icons.lucide.R.drawable.lucide_ic_repeat_1, "Single", onClick = app.player::cycleLoop)
+        com.ruskcoder.wavemusic.ui.LoopMode.Off -> FooterPill(com.composables.icons.lucide.R.drawable.lucide_ic_repeat, "No Loop", onClick = app.player::cycleLoop, tint = Color.White.copy(alpha = 0.5f), slideIcon = true)
+        com.ruskcoder.wavemusic.ui.LoopMode.All -> FooterPill(com.composables.icons.lucide.R.drawable.lucide_ic_repeat, "List", onClick = app.player::cycleLoop, slideIcon = true)
+        com.ruskcoder.wavemusic.ui.LoopMode.One -> FooterPill(com.composables.icons.lucide.R.drawable.lucide_ic_repeat_1, "Single", onClick = app.player::cycleLoop, slideIcon = true)
     }
 }
 
 /** The device and lyrics pills: same width, icon size and text size. */
 @Composable
-internal fun FooterPill(icon: Int, label: String, onClick: () -> Unit, tint: Color = Color.White) {
+internal fun FooterPill(icon: Int, label: String, onClick: () -> Unit, tint: Color = Color.White, slideIcon: Boolean = false) {
     val textBackgroundColor = Color.White
     Surface(
         onClick = onClick,
@@ -2051,31 +2100,49 @@ internal fun FooterPill(icon: Int, label: String, onClick: () -> Unit, tint: Col
         contentColor = textBackgroundColor,
         modifier = Modifier.height(36.dp).width(FooterPillWidth),
     ) {
-        // A change of icon or label (the loop pill cycling) crossfades; the pill itself stays.
-        androidx.compose.animation.Crossfade(
-            targetState = Triple(icon, label, tint),
-            animationSpec = androidx.compose.animation.core.tween(220),
-            label = "footerPill",
-        ) { (i, l, t) ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-            ) {
+        // A change of label (the loop pill cycling) crossfades the text and eases the colour. With
+        // [slideIcon] the icon slides across to the next mode's; otherwise it crossfades.
+        val shade by androidx.compose.animation.animateColorAsState(tint, androidx.compose.animation.core.tween(220), label = "footerPillTint")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+        ) {
+            androidx.compose.animation.AnimatedContent(
+                targetState = icon to label,
+                transitionSpec = {
+                    val move = androidx.compose.animation.core.tween<androidx.compose.ui.unit.IntOffset>(260, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                    val fade = androidx.compose.animation.core.tween<Float>(220)
+                    if (slideIcon) {
+                        (androidx.compose.animation.slideInHorizontally(move) { it } + androidx.compose.animation.fadeIn(fade)) togetherWith
+                            (androidx.compose.animation.slideOutHorizontally(move) { -it } + androidx.compose.animation.fadeOut(fade))
+                    } else {
+                        androidx.compose.animation.fadeIn(fade) togetherWith androidx.compose.animation.fadeOut(fade)
+                    }
+                },
+                modifier = Modifier.clipToBounds(),
+                label = "footerPillIcon",
+            ) { (i, _) ->
                 Icon(
                     painter = painterResource(i),
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
-                    tint = t,
+                    tint = shade,
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            androidx.compose.animation.Crossfade(
+                targetState = label,
+                animationSpec = androidx.compose.animation.core.tween(220),
+                modifier = Modifier.weight(1f, fill = false),
+                label = "footerPillText",
+            ) { l ->
                 Text(
                     text = l,
                     style = LabelMedium,
-                    color = t,
+                    color = shade,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
                 )
             }
         }

@@ -38,6 +38,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -179,22 +180,40 @@ fun SongRow(
     /** What the swipes do, where [song] can't go in the queue as it is (a Spotify row). */
     onPlayNext: (() -> Unit)? = null,
     onAddToQueue: (() -> Unit)? = null,
+    /** Set, a swipe either way slides the row off and removes it (the queue) instead. */
+    onSwipeRemove: (() -> Unit)? = null,
+    /** After the menu button, moving with the row: the queue's drag handle. */
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalWaveColors.current
     val now = LocalNowPlaying.current
     val isCurrent = current ?: (now.videoId == song.videoId)
     if (!swipeActions) {
-        SongRowContent(song, onClick, onMore, modifier.padding(horizontal = RowOuterInset), index, subtitle, isCurrent, now, highlight = true)
+        SongRowContent(song, onClick, onMore, modifier.padding(horizontal = RowOuterInset), index, subtitle, isCurrent, now, highlight = true, trailing = trailing)
         return
     }
     val app = com.ruskcoder.wavemusic.ui.nav.LocalApp.current
     // The current song's highlight is part of the row, so it moves with the row when swiped.
+    if (onSwipeRemove != null) {
+        SwipeActions(
+            modifier = modifier.padding(horizontal = RowOuterInset),
+            onSwipeLeft = onSwipeRemove,
+            onSwipeRight = onSwipeRemove,
+            leftAction = SwipeRemove,
+            rightAction = SwipeRemove,
+            dismiss = true,
+            actionColor = RemoveColor,
+        ) { rowModifier ->
+            SongRowContent(song, onClick, onMore, rowModifier, index, subtitle, isCurrent, now, highlight = true, trailing = trailing)
+        }
+        return
+    }
     SwipeActions(
         modifier = modifier.padding(horizontal = RowOuterInset),
         onSwipeLeft = { onPlayNext?.invoke() ?: app.playNext(listOf(song)) },
         onSwipeRight = { onAddToQueue?.invoke() ?: app.addToQueue(listOf(song)) },
     ) { rowModifier ->
-        SongRowContent(song, onClick, onMore, rowModifier, index, subtitle, isCurrent, now, highlight = true)
+        SongRowContent(song, onClick, onMore, rowModifier, index, subtitle, isCurrent, now, highlight = true, trailing = trailing)
     }
 }
 
@@ -204,6 +223,8 @@ val LocalPlayingArtColor = androidx.compose.runtime.compositionLocalOf<Color?> {
 /** Behind a swiped row: the action's icon and label on the side the row uncovers. */
 private val SwipeLeft = Icons.ListStart to "Play next"
 private val SwipeRight = Icons.ListEnd to "Add to queue"
+private val SwipeRemove = Icons.Trash to "Remove"
+private val RemoveColor = Color(0xFFE5484D)
 
 /**
  * Swipe a row left to play it next, right to add it to the queue. Behind the row the action
@@ -216,6 +237,12 @@ private fun SwipeActions(
     onSwipeLeft: () -> Unit,
     onSwipeRight: () -> Unit,
     highlight: Color = Color.Transparent,
+    leftAction: Pair<Int, String> = SwipeLeft,
+    rightAction: Pair<Int, String> = SwipeRight,
+    /** Past the threshold, the row slides the rest of the way off before the action runs. */
+    dismiss: Boolean = false,
+    /** The strip's colour; null picks it from the background. */
+    actionColor: Color? = null,
     content: @Composable (Modifier) -> Unit,
 ) {
     val colors = LocalWaveColors.current
@@ -240,8 +267,8 @@ private fun SwipeActions(
         val centre = c.localToRoot(androidx.compose.ui.geometry.Offset(0f, c.size.height / 2f)).y
         picked = backdrop?.colorAt(centre)?.let { swipeTone(it, colors.isDark) }
     }
-    val actionColor = picked ?: fallback
-    val onAction = if (actionColor.luminance() > 0.45f) Color.Black else Color.White
+    val stripColor = actionColor ?: picked ?: fallback
+    val onAction = if (stripColor.luminance() > 0.45f) Color.Black else Color.White
     // Fades in with the swipe, then fills in once it would trigger.
     val fill by androidx.compose.animation.core.animateFloatAsState(if (armed) 1f else 0f, label = "swipeFill")
     val reveal = (kotlin.math.abs(x) / threshold).coerceIn(0f, 1f)
@@ -261,8 +288,23 @@ private fun SwipeActions(
                     },
                     onDragEnd = {
                         val v = offset.value
-                        if (kotlin.math.abs(v) >= threshold) { if (v < 0) left() else right() }
-                        scope.launch { offset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                        val run = if (kotlin.math.abs(v) >= threshold) (if (v < 0) left else right) else null
+                        if (run != null && dismiss) {
+                            scope.launch {
+                                // Off the edge, then gone: the list closes the gap.
+                                offset.animateTo(
+                                    if (v < 0) -width.toFloat() else width.toFloat(),
+                                    androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.FastOutLinearInEasing),
+                                )
+                                run()
+                                // Still here (it couldn't be removed): come back.
+                                kotlinx.coroutines.delay(400)
+                                offset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                            }
+                        } else {
+                            run?.invoke()
+                            scope.launch { offset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                        }
                     },
                     onDragCancel = { scope.launch { offset.animateTo(0f) } },
                 ) { change, amount ->
@@ -281,7 +323,7 @@ private fun SwipeActions(
             },
     ) {
         if (x != 0f) {
-            val (icon, label) = if (x < 0) SwipeLeft else SwipeRight
+            val (icon, label) = if (x < 0) leftAction else rightAction
             val tint = androidx.compose.ui.graphics.lerp(colors.content.copy(alpha = 0.4f + 0.6f * reveal), onAction, fill)
             Row(
                 Modifier
@@ -306,7 +348,7 @@ private fun SwipeActions(
                         }
                     }
                     .clip(RoundedCornerShape(RowRadius))
-                    .background(actionColor.copy(alpha = 0.06f + 0.22f * reveal + 0.72f * fill))
+                    .background(stripColor.copy(alpha = 0.06f + 0.22f * reveal + 0.72f * fill))
                     .padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = if (x < 0) Arrangement.End else Arrangement.Start,
@@ -335,8 +377,12 @@ private fun SongRowContent(
     isCurrent: Boolean,
     now: NowPlaying,
     highlight: Boolean,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalWaveColors.current
+    val settings by com.ruskcoder.wavemusic.ui.nav.LocalApp.current.player.settings.collectAsState()
+    // With the setting on, the playing song's title fades into the accent; off, every title stays plain.
+    val accentTitles = settings.accentSongTitles && settings.accentMode != com.ruskcoder.wavemusic.data.AccentMode.None
     val download = LocalDownloads.current[song.videoId]
     val downloaded = download is com.ruskcoder.wavemusic.data.DownloadState.Done
     val downloading = download != null && !downloaded
@@ -407,7 +453,7 @@ private fun SongRowContent(
                 fontSize = 16.sp,
                 lineHeight = RowTitleLine.value.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = androidx.compose.ui.graphics.lerp(colors.content, colors.accent, current),
+                color = if (accentTitles) androidx.compose.ui.graphics.lerp(colors.content, colors.accent, current) else colors.content,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -439,6 +485,7 @@ private fun SongRowContent(
             }
         }
         IconCircle(Icons.More, onClick = onMore, tint = colors.contentDim)
+        trailing?.invoke()
     }
 }
 

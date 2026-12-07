@@ -14,7 +14,6 @@ data class SpotifyAccountState(
     /** Spotify turned the session down: sign in again. */
     val expired: Boolean = false,
     val syncLikes: Boolean = true,
-    val showHome: Boolean = true,
 )
 
 /**
@@ -33,18 +32,17 @@ class SpotifyAccount(context: Context) {
 
     fun signIn(cookie: String) {
         this.cookie = cookie
-        change { SpotifyAccountState(signedIn = true, syncLikes = it.syncLikes, showHome = it.showHome) }
+        change { SpotifyAccountState(signedIn = true, syncLikes = it.syncLikes) }
     }
 
     fun signOut() {
         cookie = null
-        change { SpotifyAccountState(syncLikes = it.syncLikes, showHome = it.showHome) }
+        change { SpotifyAccountState(syncLikes = it.syncLikes) }
     }
 
     fun setProfile(profile: SpotifyProfile) = change { if (it.signedIn) it.copy(profile = profile, expired = false) else it }
     fun setExpired() = change { it.copy(expired = it.signedIn) }
     fun setSyncLikes(on: Boolean) = change { it.copy(syncLikes = on) }
-    fun setShowHome(on: Boolean) = change { it.copy(showHome = on) }
 
     private fun change(f: (SpotifyAccountState) -> SpotifyAccountState) {
         _state.update(f)
@@ -54,7 +52,7 @@ class SpotifyAccount(context: Context) {
     @Synchronized
     private fun write() {
         val s = _state.value
-        val o = JSONObject().put("cookie", cookie).put("likes", s.syncLikes).put("home", s.showHome).put("expired", s.expired)
+        val o = JSONObject().put("cookie", cookie).put("likes", s.syncLikes).put("expired", s.expired)
         s.profile?.let { o.put("user", it.username).put("name", it.name).put("photo", it.photo) }
         val tmp = File(file.parentFile, "spotify.json.tmp")
         tmp.writeText(o.toString())
@@ -70,7 +68,6 @@ class SpotifyAccount(context: Context) {
                 ?.let { SpotifyProfile(it, o.optString("name"), o.optString("photo").takeIf(String::isNotEmpty)) },
             expired = o.optBoolean("expired"),
             syncLikes = o.optBoolean("likes", true),
-            showHome = o.optBoolean("home", true),
         )
     }.getOrDefault(SpotifyAccountState())
 

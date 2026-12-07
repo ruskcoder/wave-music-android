@@ -61,6 +61,15 @@ enum class Status(val label: String) {
  * Where on the artwork (fractions across and down its centre square) the gradient background
  * takes its colours from, in the order stages are added: spread out first, then filling in.
  */
+/** A colour must cover this much of a cover to be its accent. */
+private const val ACCENT_MIN_SHARE = 0.08f
+
+/** Below this much colour (the rest black, white or grey) a cover gets no accent colour. */
+private const val ACCENT_MIN_COLORFUL = 0.15f
+
+/** HSL saturation from which a colour counts as colourful rather than grey. */
+private const val ACCENT_MIN_SATURATION = 0.2f
+
 val ArtSamplePoints: List<Pair<Float, Float>> = listOf(
     0.2f to 0.18f,
     0.8f to 0.82f,
@@ -72,6 +81,25 @@ val ArtSamplePoints: List<Pair<Float, Float>> = listOf(
     0.1f to 0.5f,
     0.9f to 0.5f,
 )
+
+/** The colours sampled from a cover, as [UiState] keeps them. */
+data class ArtColors(
+    val tintDark: Int?,
+    val tintLight: Int?,
+    val seed: Int?,
+    val dominant: Int?,
+    val accent: Int?,
+    val points: List<Int>,
+) {
+    fun applyTo(ui: UiState) = ui.copy(
+        artTintDark = tintDark,
+        artTintLight = tintLight,
+        artSeed = seed,
+        artDominant = dominant,
+        artAccent = accent,
+        artPoints = points,
+    )
+}
 
 data class UiState(
     val input: String = "",
@@ -90,8 +118,13 @@ data class UiState(
     /** Colors pulled from the artwork, for tinting the mini player in each theme. */
     val artTintDark: Int? = null,
     val artTintLight: Int? = null,
-    /** Most colourful swatch of the artwork; seeds the "Album art" accent. */
+    /** Most colourful swatch of the artwork, however small; seeds the gradient backgrounds. */
     val artSeed: Int? = null,
+    /**
+     * The album-art accent: a colour that covers a fair share of the cover. Null for mostly
+     * black, white or grey covers, which keep the plain accent instead of taking a small detail's.
+     */
+    val artAccent: Int? = null,
     /** The artwork's most common colour (its largest swatch); the list swipe-action background. */
     val artDominant: Int? = null,
     /** The artwork's colour at each of [ArtSamplePoints], for the many-stage gradient background. */
@@ -1096,6 +1129,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         queueName = null
         publishQueue()
         serviceStarted = false
+        // The art colours stay for the mini player's fade-out, but the album-art accent goes back
+        // to plain white/black with no song open.
         _ui.update { UiState(input = it.input, artTintDark = it.artTintDark, artTintLight = it.artTintLight, artSeed = it.artSeed, artDominant = it.artDominant, artPoints = it.artPoints) }
     }
 
@@ -1226,6 +1261,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 artTintDark = it.artTintDark,
                 artTintLight = it.artTintLight,
                 artSeed = it.artSeed,
+                artAccent = it.artAccent,
                 artDominant = it.artDominant,
             )
         }
@@ -1321,6 +1357,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 artTintDark = it.artTintDark,
                 artTintLight = it.artTintLight,
                 artSeed = it.artSeed,
+                artAccent = it.artAccent,
                 artDominant = it.artDominant,
                 artPoints = it.artPoints,
             )
@@ -1463,9 +1500,35 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _ui.update { it.copy(videoLoading = false) }
     }
 
-    /** Samples the center square of the thumbnail (YouTube pillarboxes square album art). */
     private fun extractArtColors(url: String) {
         viewModelScope.launch {
+            val c = sampleArt(url) ?: return@launch
+            _ui.update(c::applyTo)
+        }
+    }
+
+    /**
+     * The colours of the art the appearance previews show while nothing plays, so they (and the
+     * album-art accent) look as they would with that song playing. Null when there's none.
+     */
+    val previewArt = MutableStateFlow<ArtColors?>(null)
+    private var previewArtUrl: String? = null
+
+    /** Samples [url] for [previewArt]; null clears it (the preview page closed). */
+    fun showPreviewArt(url: String?) {
+        if (url == previewArtUrl) return
+        previewArtUrl = url
+        previewArt.value = null
+        if (url == null) return
+        viewModelScope.launch {
+            val c = sampleArt(url)
+            if (previewArtUrl == url) previewArt.value = c
+        }
+    }
+
+    /** Samples the center square of the thumbnail (YouTube pillarboxes square album art). */
+    private suspend fun sampleArt(url: String): ArtColors? {
+        return run {
             val colors = withContext(Dispatchers.Default) {
                 runCatching {
                     val app = getApplication<Application>()
@@ -1479,6 +1542,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     val dark = palette.darkVibrantSwatch ?: palette.darkMutedSwatch ?: palette.dominantSwatch
                     val light = palette.lightVibrantSwatch ?: palette.lightMutedSwatch ?: palette.dominantSwatch
                     val seed = palette.vibrantSwatch ?: palette.lightVibrantSwatch ?: palette.dominantSwatch
+                    val accent = pickAccent(bitmap, left, top, side, palette)
                     // Each sample point's colour: the average of a small patch around it.
                     val patch = (side / 10).coerceAtLeast(1)
                     val points = ArtSamplePoints.map { (fx, fy) ->
@@ -1493,12 +1557,30 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         if (n == 0) 0xFF000000.toInt() else (0xFF shl 24) or ((r / n).toInt() shl 16) or ((g / n).toInt() shl 8) or (b / n).toInt()
                     }
-                    listOf(dark?.rgb, light?.rgb, seed?.rgb, palette.dominantSwatch?.rgb) to points
+                    ArtColors(dark?.rgb, light?.rgb, seed?.rgb, palette.dominantSwatch?.rgb, accent, points)
                 }.getOrNull()
-            } ?: return@launch
-            val (swatches, points) = colors
-            _ui.update { it.copy(artTintDark = swatches[0], artTintLight = swatches[1], artSeed = swatches[2], artDominant = swatches[3], artPoints = points) }
+            }
+            colors
         }
+    }
+
+    /**
+     * The accent for a cover, judged by how much of it each colour covers. [palette] skips black
+     * and white, so on a mostly black cover a small yellow dot can be nearly all it sees; here a
+     * second palette counts every pixel, and a colour has to cover enough of the whole cover to
+     * be picked. Mostly neutral covers give null.
+     */
+    private fun pickAccent(bitmap: android.graphics.Bitmap, left: Int, top: Int, side: Int, palette: Palette): Int? {
+        val all = Palette.from(bitmap).setRegion(left, top, left + side, top + side).clearFilters().generate()
+        val total = all.swatches.sumOf { it.population }.takeIf { it > 0 } ?: return null
+        fun share(s: Palette.Swatch) = s.population.toFloat() / total
+        // Colourful: clearly tinted, and neither near black nor near white.
+        fun colorful(s: Palette.Swatch) = s.hsl[1] >= ACCENT_MIN_SATURATION && s.hsl[2] in 0.12f..0.92f
+        val colorful = all.swatches.filter(::colorful)
+        if (colorful.sumOf { it.population }.toFloat() / total < ACCENT_MIN_COLORFUL) return null
+        return listOfNotNull(palette.vibrantSwatch, palette.lightVibrantSwatch)
+            .firstOrNull { share(it) >= ACCENT_MIN_SHARE }?.rgb
+            ?: colorful.maxByOrNull { it.population }?.takeIf { share(it) >= ACCENT_MIN_SHARE }?.rgb
     }
 
     private fun isUnavailable(e: Throwable?): Boolean {

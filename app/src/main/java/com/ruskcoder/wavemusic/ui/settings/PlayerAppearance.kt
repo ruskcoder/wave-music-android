@@ -46,6 +46,7 @@ import com.ruskcoder.wavemusic.ui.nav.LocalApp
 import com.ruskcoder.wavemusic.ui.menus.confirm
 import com.ruskcoder.wavemusic.ui.player.MiniPlayerPreview
 import com.ruskcoder.wavemusic.ui.player.PlayerAppearancePreview
+import com.ruskcoder.wavemusic.ui.player.lyricsStyle
 import com.ruskcoder.wavemusic.ui.theme.LocalWaveColors
 import kotlin.math.roundToInt
 
@@ -55,26 +56,44 @@ import kotlin.math.roundToInt
  * preview shows.
  */
 
+/** The previews' song when nothing is playing and there's no history: its cover ships with the app. */
+private const val FallbackArt = "file:///android_asset/preview_moonlight.jpg"
+
 /**
  * What the previews show: the song playing, or with nothing playing, the last song played
- * (from History).
+ * (from History), or failing that Moonlight by Chase Atlantic. A stand-in song's cover is sampled
+ * for its colours, so the backgrounds and the album-art accent look as they would with it playing.
  */
 @Composable
 private fun rememberPreviewUi(): UiState {
     val app = LocalApp.current
     val ui by app.player.ui.collectAsStateWithLifecycle()
     val history by app.wave.history.entries.collectAsState()
-    if (ui.currentId != null) return ui
-    val song = history.firstOrNull()?.song ?: return ui
-    return remember(song, ui) {
-        ui.copy(
-            title = song.title,
-            artist = song.artist,
-            thumbnailUrl = song.thumbnailUrl?.let { Thumbs.square(it, 226) } ?: Thumbnails.url(song.videoId, small = true),
-            artworkUrl = app.player.artworkUrlFor(song),
-            durationMs = song.durationSec * 1000L,
-        )
+    val previewArt by app.player.previewArt.collectAsStateWithLifecycle()
+    val playing = ui.currentId != null
+    val song = history.firstOrNull()?.song
+    val art = when {
+        playing -> null
+        song != null -> app.player.artworkUrlFor(song)
+        else -> FallbackArt
     }
+    androidx.compose.runtime.LaunchedEffect(art) { app.player.showPreviewArt(art) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { app.player.showPreviewArt(null) } }
+    if (playing) return ui
+    val base = remember(song, ui) {
+        if (song != null) {
+            ui.copy(
+                title = song.title,
+                artist = song.artist,
+                thumbnailUrl = song.thumbnailUrl?.let { Thumbs.square(it, 226) } ?: Thumbnails.url(song.videoId, small = true),
+                artworkUrl = art,
+                durationMs = song.durationSec * 1000L,
+            )
+        } else {
+            ui.copy(title = "Moonlight", artist = "Chase Atlantic", thumbnailUrl = FallbackArt, artworkUrl = FallbackArt, durationMs = 252_000L)
+        }
+    }
+    return remember(base, previewArt) { previewArt?.applyTo(base) ?: base }
 }
 
 @Composable
@@ -89,6 +108,7 @@ fun PlayerAppearanceScreen(contentPadding: PaddingValues) {
             it.copy(
                 playerSlider = d.playerSlider,
                 playerSliderThickness = d.playerSliderThickness,
+                playerSliderAccent = d.playerSliderAccent,
                 playerBackground = d.playerBackground,
                 playerArtTint = d.playerArtTint,
                 playerColorsTint = d.playerColorsTint,
@@ -99,6 +119,7 @@ fun PlayerAppearanceScreen(contentPadding: PaddingValues) {
                 artSwipe = d.artSwipe,
                 playButton = d.playButton,
                 showQualityBadge = d.showQualityBadge,
+                playerMatchAccent = d.playerMatchAccent,
                 doubleTapLike = d.doubleTapLike,
                 footerThree = d.footerThree,
                 footerButtons = d.footerButtons,
@@ -152,12 +173,8 @@ fun PlayerAppearanceScreen(contentPadding: PaddingValues) {
             ThicknessRow(saved.playerSliderThickness) { t ->
                 app.player.updateSettings { it.copy(playerSliderThickness = t) }
             }
-            com.ruskcoder.wavemusic.ui.player.SeekBarPreview(
-                style = saved.playerSlider,
-                thickness = saved.playerSliderThickness,
-                color = LocalWaveColors.current.content,
-                modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 14.dp),
-            )
+            AccentToggle(saved, saved.playerSliderAccent) { on -> app.player.updateSettings { it.copy(playerSliderAccent = on) } }
+            SeekBarPreviewRow(saved.playerSlider, saved.playerSliderThickness, saved.playerSliderAccent)
         }
         Group("Play button") {
             ChoiceRow(
@@ -167,6 +184,7 @@ fun PlayerAppearanceScreen(contentPadding: PaddingValues) {
                 selected = saved.playButton,
                 label = { it.label },
             ) { b -> app.player.updateSettings { it.copy(playButton = b) } }
+            AccentToggle(saved, saved.playerMatchAccent) { on -> app.player.updateSettings { it.copy(playerMatchAccent = on) } }
         }
         Group("Layout") {
             ToggleRow(
@@ -242,6 +260,9 @@ fun MiniPlayerAppearanceScreen(contentPadding: PaddingValues) {
                 miniArtZoom = d.miniArtZoom,
                 miniColorsTint = d.miniColorsTint,
                 miniColorsStages = d.miniColorsStages,
+                miniAccentTitle = d.miniAccentTitle,
+                miniAccentProgress = d.miniAccentProgress,
+                miniAccentPlay = d.miniAccentPlay,
             )
         }
     }
@@ -287,7 +308,161 @@ fun MiniPlayerAppearanceScreen(contentPadding: PaddingValues) {
                 label = { it.label },
             ) { r -> app.player.updateSettings { it.copy(miniRounding = r) } }
         }
+        Group("Match accent color") {
+            // With no accent there's nothing to match.
+            val hasAccent = saved.accentMode != com.ruskcoder.wavemusic.data.AccentMode.None
+            ToggleRow("Title", saved.miniAccentTitle && hasAccent, icon = Icons.Music, enabled = hasAccent) { on ->
+                app.player.updateSettings { it.copy(miniAccentTitle = on) }
+            }
+            ToggleRow("Progress bar", saved.miniAccentProgress && hasAccent, icon = Icons.TrendingUp, enabled = hasAccent) { on ->
+                app.player.updateSettings { it.copy(miniAccentProgress = on) }
+            }
+            ToggleRow("Play button", saved.miniAccentPlay && hasAccent, icon = Icons.Play, enabled = hasAccent) { on ->
+                app.player.updateSettings { it.copy(miniAccentPlay = on) }
+            }
+        }
     }
+}
+
+@Composable
+fun LyricsAppearanceScreen(contentPadding: PaddingValues) {
+    val app = LocalApp.current
+    val saved by app.player.settings.collectAsStateWithLifecycle()
+    val ui = rememberPreviewUi()
+    // The preview's own pretend playback, flipped by its play button.
+    var playing by remember { mutableStateOf(true) }
+    ResetInBar("Reset lyrics style?") { d ->
+        app.player.updateSettings {
+            it.copy(
+                lyricsSlider = d.lyricsSlider,
+                lyricsSliderThickness = d.lyricsSliderThickness,
+                lyricsSliderAccent = d.lyricsSliderAccent,
+                lyricsSliderSync = d.lyricsSliderSync,
+                lyricsPlayButton = d.lyricsPlayButton,
+                lyricsPlayAccent = d.lyricsPlayAccent,
+                lyricsPlaySync = d.lyricsPlaySync,
+                lyricsHeader = d.lyricsHeader,
+                lyricsAccentText = d.lyricsAccentText,
+            )
+        }
+    }
+    // What the page shows: synced parts are the player's own settings.
+    val style = saved.lyricsStyle()
+    SettingsPage("Lyrics", contentPadding) {
+        com.ruskcoder.wavemusic.ui.player.LyricsAppearancePreview(
+            ui = ui,
+            settings = saved,
+            playing = playing,
+            onTogglePlay = { playing = !playing },
+            modifier = Modifier
+                .fillMaxWidth(0.62f)
+                .align(Alignment.CenterHorizontally)
+                .padding(bottom = 26.dp),
+        )
+        Group("Top") {
+            ChoiceRow(
+                title = "Above the lyrics",
+                detail = null,
+                options = listOf(true, false),
+                selected = saved.lyricsHeader,
+                label = { if (it) "Song details" else "Back button" },
+            ) { on -> app.player.updateSettings { it.copy(lyricsHeader = on) } }
+        }
+        Group("Lyrics") {
+            AccentToggle(saved, saved.lyricsAccentText, title = "Match lyrics color with accent") { on ->
+                app.player.updateSettings { it.copy(lyricsAccentText = on) }
+            }
+        }
+        Group("Seek bar") {
+            // Synced, a change here is a change to the player's seek bar, and the other way round.
+            // Turning it off keeps what was showing.
+            ToggleRow("Sync with player", saved.lyricsSliderSync, icon = Icons.Refresh) { on ->
+                app.player.updateSettings {
+                    if (on) it.copy(lyricsSliderSync = true)
+                    else it.copy(
+                        lyricsSliderSync = false,
+                        lyricsSlider = it.playerSlider,
+                        lyricsSliderThickness = it.playerSliderThickness,
+                        lyricsSliderAccent = it.playerSliderAccent,
+                    )
+                }
+            }
+            ChoiceRow(
+                title = "Style",
+                detail = null,
+                options = PlayerSliderStyle.entries,
+                selected = style.slider,
+                label = { it.label },
+            ) { picked ->
+                app.player.updateSettings {
+                    if (it.lyricsSliderSync) it.copy(playerSlider = picked, playerSliderThickness = picked.defaultThickness)
+                    else it.copy(lyricsSlider = picked, lyricsSliderThickness = picked.defaultThickness)
+                }
+            }
+            ThicknessRow(style.thickness) { t ->
+                app.player.updateSettings {
+                    if (it.lyricsSliderSync) it.copy(playerSliderThickness = t) else it.copy(lyricsSliderThickness = t)
+                }
+            }
+            AccentToggle(saved, style.sliderAccent) { on ->
+                app.player.updateSettings {
+                    if (it.lyricsSliderSync) it.copy(playerSliderAccent = on) else it.copy(lyricsSliderAccent = on)
+                }
+            }
+            SeekBarPreviewRow(style.slider, style.thickness, style.sliderAccent)
+        }
+        Group("Play button") {
+            ToggleRow("Sync with player", saved.lyricsPlaySync, icon = Icons.Refresh) { on ->
+                app.player.updateSettings {
+                    if (on) it.copy(lyricsPlaySync = true)
+                    else it.copy(lyricsPlaySync = false, lyricsPlayButton = it.playButton, lyricsPlayAccent = it.playerMatchAccent)
+                }
+            }
+            ChoiceRow(
+                title = "Style",
+                detail = null,
+                options = com.ruskcoder.wavemusic.data.PlayButtonStyle.entries,
+                selected = style.playButton,
+                label = { it.label },
+            ) { b ->
+                app.player.updateSettings { if (it.lyricsPlaySync) it.copy(playButton = b) else it.copy(lyricsPlayButton = b) }
+            }
+            AccentToggle(saved, style.playAccent) { on ->
+                app.player.updateSettings { if (it.lyricsPlaySync) it.copy(playerMatchAccent = on) else it.copy(lyricsPlayAccent = on) }
+            }
+        }
+    }
+}
+
+/** "Match with accent color", off and disabled while the accent is None (nothing to match). */
+@Composable
+private fun AccentToggle(
+    saved: com.ruskcoder.wavemusic.data.SpeedSettings,
+    on: Boolean,
+    title: String = "Match with accent color",
+    onChange: (Boolean) -> Unit,
+) {
+    val hasAccent = saved.accentMode != com.ruskcoder.wavemusic.data.AccentMode.None
+    ToggleRow(title, on && hasAccent, icon = Icons.Palette, enabled = hasAccent, onChange = onChange)
+}
+
+/** "Preview" over a seek bar drawn as set. */
+@Composable
+private fun SeekBarPreviewRow(style: PlayerSliderStyle, thickness: Int, matchAccent: Boolean) {
+    val colors = LocalWaveColors.current
+    Text(
+        "Preview",
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = colors.contentDim,
+        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 8.dp),
+    )
+    com.ruskcoder.wavemusic.ui.player.SeekBarPreview(
+        style = style,
+        thickness = thickness,
+        color = com.ruskcoder.wavemusic.ui.player.playerAccent()?.first?.takeIf { matchAccent } ?: colors.content,
+        modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 14.dp),
+    )
 }
 
 /**
@@ -305,7 +480,7 @@ private fun backgroundSliders(
     stages: Int,
     onStages: (Int) -> Unit,
 ): (@Composable () -> Unit)? = when (style) {
-    BackgroundStyle.Solid -> null
+    BackgroundStyle.Solid, BackgroundStyle.Accent -> null
     BackgroundStyle.Colors -> {
         {
             PanelSlider("Tint", tint, 0, 90, "%", onTint)
@@ -354,7 +529,7 @@ private fun ResetInBar(question: String, onReset: (com.ruskcoder.wavemusic.data.
 
 /** A labelled slider inside a panel, for a whole-number setting from [min] to [max]. */
 @Composable
-private fun PanelSlider(title: String, value: Int, min: Int, max: Int, unit: String, onChange: (Int) -> Unit) {
+internal fun PanelSlider(title: String, value: Int, min: Int, max: Int, unit: String, onChange: (Int) -> Unit) {
     val colors = LocalWaveColors.current
     val span = (max - min).toFloat()
     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {

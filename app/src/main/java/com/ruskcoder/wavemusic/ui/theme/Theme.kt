@@ -145,6 +145,13 @@ fun waveColors(dark: Boolean, seed: Color?, surfaceTint: Float): WaveColors {
     }
 }
 
+/**
+ * Where the accent is heading, before the fade: null with no accent colour (None, or no song's
+ * colour yet). Colours built from the accent decide from this, not from the mid-fade accent, which
+ * can pass through grey between two hues.
+ */
+val LocalAccentTarget = androidx.compose.runtime.staticCompositionLocalOf<Color?> { null }
+
 @Composable
 private fun animate(target: Color): Color =
     animateColorAsState(target, animationSpec = tween(450), label = "theme").value
@@ -219,7 +226,7 @@ fun WaveTheme(
         )
     }
 
-    CompositionLocalProvider(LocalWaveColors provides colors) {
+    CompositionLocalProvider(LocalWaveColors provides colors, LocalAccentTarget provides seed?.let { target.accent }) {
         MaterialTheme(colorScheme = scheme, typography = WaveTypography, content = content)
     }
 }

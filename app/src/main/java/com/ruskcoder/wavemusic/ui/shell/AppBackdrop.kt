@@ -44,6 +44,8 @@ import kotlin.math.sin
 private sealed interface Backdrop {
     data object Plain : Backdrop
     data object Smoke : Backdrop
+    /** The smoke picture in the accent's hue. */
+    data object AccentSmoke : Backdrop
     /** One state for every song, so a song change fades picture to picture inside [ArtLayer]. */
     data object Art : Backdrop
     data object Colors : Backdrop
@@ -61,10 +63,17 @@ fun BoxScope.AppBackdrop(
     seed: Int?,
     dark: Int?,
     light: Int?,
+    /** The scrim's strength, 0–100: 50 is each style's usual cover. */
+    tint: Int = 50,
+    /** The picture's blur, 0–100: 50 is the usual. */
+    blur: Int = 50,
 ) {
+    // 50% is the usual 36dp; Modifier.blur only works on Android 12 and up.
+    val blurRadius = 72.dp * (blur / 100f)
     val colors = LocalWaveColors.current
     val target = when {
         style == BackgroundStyle.Solid -> Backdrop.Plain
+        style == BackgroundStyle.Accent -> Backdrop.AccentSmoke
         artUrl == null -> Backdrop.Smoke
         style == BackgroundStyle.Artwork -> Backdrop.Art
         else -> Backdrop.Colors
@@ -74,17 +83,20 @@ fun BoxScope.AppBackdrop(
             Box(Modifier.fillMaxSize()) {
                 when (b) {
                     Backdrop.Plain -> Unit
-                    Backdrop.Smoke -> SmokeLayer()
-                    Backdrop.Art -> ArtLayer(artUrl)
+                    Backdrop.Smoke -> SmokeLayer(blur = blurRadius)
+                    Backdrop.AccentSmoke -> SmokeLayer(colors.accent, blurRadius)
+                    Backdrop.Art -> ArtLayer(artUrl, blurRadius)
                     Backdrop.Colors -> ColorsLayer(seed, dark, light)
                 }
                 val scrim = when (b) {
                     Backdrop.Plain -> null
                     Backdrop.Smoke -> 0.5f
+                    Backdrop.AccentSmoke -> 0.4f
                     Backdrop.Art -> 0.66f
                     Backdrop.Colors -> 0.5f
                 }
-                if (scrim != null) Scrim(scrim)
+                // The tint setting scales each style's usual cover (at 50%) up or down.
+                if (scrim != null) Scrim((scrim * tint / 50f).coerceIn(0f, 0.95f))
             }
         }
     }
@@ -110,19 +122,27 @@ private fun BoxScope.Scrim(top: Float) {
     )
 }
 
+/**
+ * The grey smoke picture. With [hue], it takes that colour's hue and saturation while keeping its
+ * own light and shade, and follows the colour as it changes.
+ */
 @Composable
-private fun SmokeLayer() {
+private fun SmokeLayer(hue: Color? = null, blur: androidx.compose.ui.unit.Dp = 0.dp) {
     // Pre-blurred and small; scaling it up softens it further.
     Image(
         painter = painterResource(R.drawable.bg_smoke),
         contentDescription = null,
         contentScale = ContentScale.Crop,
-        modifier = Modifier.fillMaxSize(),
+        colorFilter = hue?.let { androidx.compose.ui.graphics.ColorFilter.tint(it, androidx.compose.ui.graphics.BlendMode.Color) },
+        // The picture is pre-blurred; this softens it further, from half the setting.
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blur > 36.dp) Modifier.blur(blur - 36.dp) else Modifier),
     )
 }
 
 @Composable
-private fun ArtLayer(url: String?) {
+private fun ArtLayer(url: String?, blur: androidx.compose.ui.unit.Dp = 36.dp) {
     val context = LocalContext.current
     // Keeps showing the last song's art: it's the new request's placeholder (straight from the
     // memory cache), and the new picture crossfades over it instead of from an empty screen.
@@ -153,7 +173,7 @@ private fun ArtLayer(url: String?) {
                 scaleY = 1.25f
                 alpha = 0.8f
             }
-            .then(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Modifier.blur(36.dp) else Modifier),
+            .then(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blur > 0.dp) Modifier.blur(blur) else Modifier),
     )
 }
 

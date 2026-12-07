@@ -264,20 +264,22 @@ fun WaveShell(viewModel: PlayerViewModel) {
             val sheet = rememberPlayerSheetState(collapsedBound = collapsedBound, expandedBound = maxHeight)
             collapsePlayer.value = { if (!sheet.isCollapsed) sheet.collapseSoft() }
 
-            // How far the open tab is scrolled, for the top bar's frost. Tabs start at the top
-            // when switched to (their scroll isn't kept), so it resets with the tab.
+            // How far the open tab is scrolled, for the top bar's frost. Search and Library start
+            // at the top when switched to (their scroll isn't kept), so it resets with the tab;
+            // Home keeps its place, so its frost comes from its own list ([homeBarSolid]).
             val rootScroll = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
             LaunchedEffect(tab) { rootScroll.floatValue = 0f }
-            val rootScrollConnection = remember {
-                object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
-                    override fun onPostScroll(
-                        consumed: androidx.compose.ui.geometry.Offset,
-                        available: androidx.compose.ui.geometry.Offset,
-                        source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
-                    ): androidx.compose.ui.geometry.Offset {
-                        rootScroll.floatValue = (rootScroll.floatValue - consumed.y).coerceAtLeast(0f)
-                        return androidx.compose.ui.geometry.Offset.Zero
-                    }
+            val shownTab by androidx.compose.runtime.rememberUpdatedState(tab)
+            // One per tab, counting only the tab that's open: a fling still running on the tab
+            // being left mustn't frost the bar over the new one.
+            fun tabScrollConnection(t: Int) = object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+                override fun onPostScroll(
+                    consumed: androidx.compose.ui.geometry.Offset,
+                    available: androidx.compose.ui.geometry.Offset,
+                    source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
+                ): androidx.compose.ui.geometry.Offset {
+                    if (t == shownTab) rootScroll.floatValue = (rootScroll.floatValue - consumed.y).coerceAtLeast(0f)
+                    return androidx.compose.ui.geometry.Offset.Zero
                 }
             }
             val barFadePx = with(androidx.compose.ui.platform.LocalDensity.current) { 56.dp.toPx() }
@@ -296,7 +298,6 @@ fun WaveShell(viewModel: PlayerViewModel) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .nestedScroll(rootScrollConnection)
                     .backdropColors(backdropColors)
                     .hazeSource(hazeState, zIndex = 0f),
             ) {
@@ -307,6 +308,8 @@ fun WaveShell(viewModel: PlayerViewModel) {
                     seed = ui.artSeed,
                     dark = ui.artTintDark,
                     light = ui.artTintLight,
+                    tint = settings.backgroundTint,
+                    blur = settings.backgroundBlur,
                 )
                 CompositionLocalProvider(LocalFrostLayer provides FrostLayer(hazeState, 0f)) {
                     AnimatedContent(
@@ -321,10 +324,13 @@ fun WaveShell(viewModel: PlayerViewModel) {
                         },
                         label = "tab",
                     ) { t ->
-                        when (Tab.entries[t]) {
-                            Tab.Home -> HomeScreen(contentPadding)
-                            Tab.Search -> SearchScreen(search, contentPadding)
-                            Tab.Library -> LibraryScreen(contentPadding)
+                        val connection = remember(t) { tabScrollConnection(t) }
+                        Box(Modifier.fillMaxSize().nestedScroll(connection)) {
+                            when (Tab.entries[t]) {
+                                Tab.Home -> HomeScreen(contentPadding)
+                                Tab.Search -> SearchScreen(search, contentPadding)
+                                Tab.Library -> LibraryScreen(contentPadding)
+                            }
                         }
                     }
                 }
@@ -343,7 +349,10 @@ fun WaveShell(viewModel: PlayerViewModel) {
                     hazeState = hazeState,
                     search = search,
                     onSettings = { app.open(Route.Settings) },
-                    solid = { (rootScroll.floatValue / barFadePx).coerceIn(0f, 1f) },
+                    solid = {
+                        if (Tab.entries[tab] == Tab.Home) com.ruskcoder.wavemusic.ui.screens.homeBarSolid(barFadePx)
+                        else (rootScroll.floatValue / barFadePx).coerceIn(0f, 1f)
+                    },
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
             }
@@ -515,8 +524,10 @@ private fun Page(entry: NavEntry, contentPadding: PaddingValues) {
         Route.Backup -> com.ruskcoder.wavemusic.ui.settings.BackupScreen(contentPadding)
         Route.Settings -> SettingsHomeScreen(contentPadding)
         Route.Appearance -> AppearanceScreen(contentPadding)
+        Route.Recommended -> com.ruskcoder.wavemusic.ui.settings.RecommendedScreen(contentPadding)
         Route.PlayerAppearance -> com.ruskcoder.wavemusic.ui.settings.PlayerAppearanceScreen(contentPadding)
         Route.MiniPlayerAppearance -> com.ruskcoder.wavemusic.ui.settings.MiniPlayerAppearanceScreen(contentPadding)
+        Route.LyricsAppearance -> com.ruskcoder.wavemusic.ui.settings.LyricsAppearanceScreen(contentPadding)
         Route.DownloadSettings -> com.ruskcoder.wavemusic.ui.settings.DownloadSettingsScreen(contentPadding)
         Route.Playback -> PlaybackScreen(contentPadding)
         Route.Accounts -> AccountsScreen(contentPadding)

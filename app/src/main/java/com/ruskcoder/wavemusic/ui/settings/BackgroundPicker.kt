@@ -30,20 +30,23 @@ import com.ruskcoder.wavemusic.ui.theme.LocalWaveColors
 /** The app background style as a row of three pills, styled like the accent picker. */
 @Composable
 fun BackgroundPicker(settings: SpeedSettings, onChange: ((SpeedSettings) -> SpeedSettings) -> Unit) {
-    val detail = backgroundDetail(settings.backgroundStyle)
     BackgroundStylePanel(
         title = "App Background",
-        detail = if (settings.backgroundStyle == BackgroundStyle.Solid) detail else "$detail Smoke when nothing's playing.",
+        detail = null,
+        options = BackgroundStyle.entries,
         selected = settings.backgroundStyle,
         onSelect = { style -> onChange { it.copy(backgroundStyle = style) } },
+        footer = if (settings.backgroundStyle == BackgroundStyle.Solid) null else {
+            {
+                PanelSlider("Tint", settings.backgroundTint, 0, 100, "%") { v -> onChange { it.copy(backgroundTint = v) } }
+                // The gradient is soft already; blur is for the pictures.
+                if (settings.backgroundStyle != BackgroundStyle.Colors) {
+                    Spacer(Modifier.height(6.dp))
+                    PanelSlider("Blur", settings.backgroundBlur, 0, 100, "%") { v -> onChange { it.copy(backgroundBlur = v) } }
+                }
+            }
+        },
     )
-}
-
-/** What each background style shows. */
-internal fun backgroundDetail(style: BackgroundStyle): String = when (style) {
-    BackgroundStyle.Artwork -> "The cover of the song playing, blurred."
-    BackgroundStyle.Colors -> "Colors from the cover, drifting slowly."
-    BackgroundStyle.Solid -> "A plain background."
 }
 
 /** A background style picker on its own panel: a title, what it shows, the pills, then [footer]. */
@@ -52,6 +55,8 @@ internal fun BackgroundStylePanel(
     title: String,
     detail: String?,
     selected: BackgroundStyle,
+    /** The player's own backgrounds have no Accent option. */
+    options: List<BackgroundStyle> = BackgroundStyle.entries.filter { it != BackgroundStyle.Accent },
     onSelect: (BackgroundStyle) -> Unit,
     footer: (@Composable () -> Unit)? = null,
 ) {
@@ -67,13 +72,17 @@ internal fun BackgroundStylePanel(
         Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = colors.content)
         if (detail != null) Text(detail, fontSize = 13.sp, color = colors.contentDim)
         Spacer(Modifier.height(14.dp))
-        FillRow(spacing = 8.dp) {
-            BackgroundStyle.entries.forEach { style ->
+        // Two per row, like the accent picker; an odd last one takes the whole row.
+        Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+          options.chunked(2).forEach { row ->
+           androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+            row.forEach { style ->
                 val on = style == selected
                 val fill by androidx.compose.animation.animateColorAsState(if (on) colors.accent else colors.accentContainer, label = "pillFill")
                 val ink by androidx.compose.animation.animateColorAsState(if (on) colors.onAccent else colors.content, label = "pillInk")
                 Box(
                     Modifier
+                        .weight(1f)
                         .height(44.dp)
                         .clip(CircleShape)
                         .background(fill)
@@ -91,6 +100,8 @@ internal fun BackgroundStylePanel(
                     )
                 }
             }
+           }
+          }
         }
         if (footer != null) {
             Spacer(Modifier.height(12.dp))

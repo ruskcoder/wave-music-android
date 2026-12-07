@@ -36,9 +36,13 @@ data class SpeedSettings(
     val preferSyncedLyrics: Boolean = true,
     /** The Moods & genres and Charts buttons at the top of Home. */
     val showExplore: Boolean = true,
+    /** Where Home's recommendations come from. Spotify only counts while signed in to it. */
+    val homeFeed: HomeFeed = HomeFeed.YouTube,
     /** The Liked songs row in the Library. */
     val showLikedSongs: Boolean = true,
     val showSpotifyLiked: Boolean = true,
+    /** The playing song's title in song rows fades into the accent colour. */
+    val accentSongTitles: Boolean = true,
     /** The Library's playlists as a grid of cards instead of a list of rows. */
     val playlistGrid: Boolean = false,
     /** Large playlists: 2 cards across instead of 3, or bigger rows. */
@@ -49,14 +53,18 @@ data class SpeedSettings(
     val downloadOnLike: Boolean = false,
     /** What sits behind the pages: the playing song's art, its colours, or plain. */
     val backgroundStyle: BackgroundStyle = BackgroundStyle.Artwork,
+    /** How heavily the theme colour covers the app background, in %: 50 is each style's usual. */
+    val backgroundTint: Int = 50,
+    /** How blurred the app background's picture is, in %: 50 is the usual. */
+    val backgroundBlur: Int = 50,
     /** Where the last new playlist was made: "local", "youtube" or "spotify". */
     val newPlaylistHome: String? = null,
     /** The newest What's new entry the user has opened the list since ("version@date"). */
     val whatsNewSeen: String? = null,
     /** How the full player's seek bar is drawn. */
-    val playerSlider: PlayerSliderStyle = PlayerSliderStyle.Flat,
+    val playerSlider: PlayerSliderStyle = PlayerSliderStyle.Wavy,
     /** The seek bar's line thickness, in dp. */
-    val playerSliderThickness: Int = PlayerSliderStyle.Flat.defaultThickness,
+    val playerSliderThickness: Int = 5,
     /** The thin progress line under the mini player's song name. */
     val miniProgress: Boolean = true,
     /** Play/pause morphs between its two shapes instead of switching at once. */
@@ -64,12 +72,28 @@ data class SpeedSettings(
     /** The skip buttons' triangles slide along when pressed. */
     val animateSkip: Boolean = true,
     /** Skip buttons as a triangle and a bar instead of two triangles. */
-    val classicSkipIcons: Boolean = false,
+    val classicSkipIcons: Boolean = true,
     /** "Now Playing" and the playlist name above the player's artwork. */
     val playerHeader: Boolean = true,
     /** Swiping the player's artwork sideways changes song. */
     val artSwipe: Boolean = true,
-    val playButton: PlayButtonStyle = PlayButtonStyle.Icon,
+    val playButton: PlayButtonStyle = PlayButtonStyle.Filled,
+    /** The lyrics page's own seek bar, thickness and play button. */
+    val lyricsSlider: PlayerSliderStyle = PlayerSliderStyle.Wavy,
+    val lyricsSliderThickness: Int = 5,
+    val lyricsPlayButton: PlayButtonStyle = PlayButtonStyle.Icon,
+    /** The song's art, title and artist above the lyrics; off, only a floating back button. */
+    val lyricsHeader: Boolean = true,
+    /** The player's seek bar in the accent colour. */
+    val playerSliderAccent: Boolean = true,
+    /** The lyrics page's seek bar and play button in the accent colour. */
+    val lyricsSliderAccent: Boolean = true,
+    val lyricsPlayAccent: Boolean = true,
+    /** The lyrics page shares the player's seek bar / play button settings instead of its own. */
+    val lyricsSliderSync: Boolean = false,
+    val lyricsPlaySync: Boolean = false,
+    /** The sung lyric line in the accent colour. */
+    val lyricsAccentText: Boolean = true,
     /** The full player background's darkening, in %: over the blurred art, and over the colours. */
     val playerArtTint: Int = 52,
     val playerColorsTint: Int = 42,
@@ -85,6 +109,8 @@ data class SpeedSettings(
     val miniArtZoom: Int = 108,
     val miniColorsTint: Int = 42,
     val miniColorsStages: Int = 3,
+    /** The play button in the accent colour (when there is one): its fill, or the icon itself. */
+    val playerMatchAccent: Boolean = true,
     /** The codec and bitrate badge under the seek bar. */
     val showQualityBadge: Boolean = true,
     /** Double tap the player's artwork to like the song. */
@@ -92,6 +118,10 @@ data class SpeedSettings(
     /** The bottom bar's left side: three icon buttons ([footerButtons]) instead of the loop pill. */
     val footerThree: Boolean = false,
     val footerButtons: List<FooterButton> = listOf(FooterButton.Shuffle, FooterButton.Loop, FooterButton.Like),
+    /** Parts of the mini player drawn in the accent colour (when there is one). */
+    val miniAccentTitle: Boolean = false,
+    val miniAccentProgress: Boolean = true,
+    val miniAccentPlay: Boolean = false,
     /** The mini player's corners. */
     val miniRounding: MiniRounding = MiniRounding.Full,
     /** Behind the full player: the art blurred, its colours, or plain. */
@@ -99,6 +129,9 @@ data class SpeedSettings(
     /** Behind the mini player, the same choices. */
     val miniBackground: BackgroundStyle = BackgroundStyle.Artwork,
 )
+
+/** The service Home's recommended rows come from. */
+enum class HomeFeed { YouTube, Spotify }
 
 /** The full player's seek bar. */
 enum class PlayerSliderStyle(val label: String, val defaultThickness: Int) {
@@ -146,12 +179,13 @@ enum class BackgroundStyle(val label: String) {
     Artwork("Blurred"),
     Colors("Gradient"),
     Solid("None"),
+    /** The smoke picture recoloured to the accent's hue. Only offered for the app background. */
+    Accent("Accent"),
 }
 
 /** Where the accent colour comes from. */
 enum class AccentMode(val label: String) {
     None("None"),
-    Wallpaper("Wallpaper"),
     AlbumArt("Album art"),
     Custom("Custom"),
 }
@@ -185,15 +219,19 @@ class SettingsStore(context: Context) {
             .putString(K_LYRICS_PROVIDERS, next.lyricsProviders.joinToString(",") { "${it.provider.name}:${if (it.enabled) 1 else 0}" })
             .putBoolean(K_PREFER_SYNCED, next.preferSyncedLyrics)
             .putBoolean(K_SHOW_EXPLORE, next.showExplore)
+            .putString(K_HOME_FEED, next.homeFeed.name)
             .putBoolean(K_SHOW_LIKED, next.showLikedSongs)
             .putBoolean(K_SHOW_SPOTIFY_LIKED, next.showSpotifyLiked)
             .putBoolean(K_PLAYLIST_GRID, next.playlistGrid)
+            .putBoolean(K_ACCENT_SONG_TITLES, next.accentSongTitles)
             .putBoolean(K_PLAYLIST_LARGE, next.playlistLarge)
             .putBoolean(K_DOWNLOAD_PLAYLIST, next.downloadOnPlaylistAdd)
             .putBoolean(K_DOWNLOAD_LIKE, next.downloadOnLike)
             .putString(K_NEW_PLAYLIST, next.newPlaylistHome)
             .putString(K_WHATS_NEW_SEEN, next.whatsNewSeen)
             .putString(K_BACKGROUND, next.backgroundStyle.name)
+            .putInt(K_BACKGROUND_TINT, next.backgroundTint)
+            .putInt(K_BACKGROUND_BLUR, next.backgroundBlur)
             .putString(K_PLAYER_SLIDER, next.playerSlider.name)
             .putInt(K_SLIDER_THICKNESS, next.playerSliderThickness)
             .putBoolean(K_MINI_PROGRESS, next.miniProgress)
@@ -203,6 +241,16 @@ class SettingsStore(context: Context) {
             .putBoolean(K_PLAYER_HEADER, next.playerHeader)
             .putBoolean(K_ART_SWIPE, next.artSwipe)
             .putString(K_PLAY_BUTTON, next.playButton.name)
+            .putString(K_LYRICS_SLIDER, next.lyricsSlider.name)
+            .putInt(K_LYRICS_THICKNESS, next.lyricsSliderThickness)
+            .putString(K_LYRICS_PLAY_BUTTON, next.lyricsPlayButton.name)
+            .putBoolean(K_LYRICS_HEADER, next.lyricsHeader)
+            .putBoolean(K_PLAYER_SLIDER_ACCENT, next.playerSliderAccent)
+            .putBoolean(K_LYRICS_SLIDER_ACCENT, next.lyricsSliderAccent)
+            .putBoolean(K_LYRICS_PLAY_ACCENT, next.lyricsPlayAccent)
+            .putBoolean(K_LYRICS_SLIDER_SYNC, next.lyricsSliderSync)
+            .putBoolean(K_LYRICS_PLAY_SYNC, next.lyricsPlaySync)
+            .putBoolean(K_LYRICS_ACCENT_TEXT, next.lyricsAccentText)
             .putInt(K_ART_TINT, next.playerArtTint)
             .putInt(K_COLORS_TINT, next.playerColorsTint)
             .putInt(K_ART_ZOOM, next.playerArtZoom)
@@ -214,10 +262,14 @@ class SettingsStore(context: Context) {
             .putInt(K_MINI_COLORS_TINT, next.miniColorsTint)
             .putInt(K_MINI_COLORS_STAGES, next.miniColorsStages)
             .putBoolean(K_QUALITY_BADGE, next.showQualityBadge)
+            .putBoolean(K_PLAYER_ACCENT, next.playerMatchAccent)
             .putBoolean(K_DOUBLE_TAP_LIKE, next.doubleTapLike)
             .putBoolean(K_FOOTER_THREE, next.footerThree)
             .putString(K_FOOTER_BUTTONS, next.footerButtons.joinToString(",") { it.name })
             .putString(K_MINI_ROUNDING, next.miniRounding.name)
+            .putBoolean(K_MINI_ACCENT_TITLE, next.miniAccentTitle)
+            .putBoolean(K_MINI_ACCENT_PROGRESS, next.miniAccentProgress)
+            .putBoolean(K_MINI_ACCENT_PLAY, next.miniAccentPlay)
             .putString(K_PLAYER_BG, next.playerBackground.name)
             .putString(K_MINI_BG, next.miniBackground.name)
             .apply()
@@ -246,9 +298,11 @@ class SettingsStore(context: Context) {
             lyricsProviders = parseProviders(prefs.getString(K_LYRICS_PROVIDERS, null)) ?: d.lyricsProviders,
             preferSyncedLyrics = prefs.getBoolean(K_PREFER_SYNCED, d.preferSyncedLyrics),
             showExplore = prefs.getBoolean(K_SHOW_EXPLORE, d.showExplore),
+            homeFeed = HomeFeed.entries.firstOrNull { it.name == prefs.getString(K_HOME_FEED, null) } ?: d.homeFeed,
             showLikedSongs = prefs.getBoolean(K_SHOW_LIKED, d.showLikedSongs),
             showSpotifyLiked = prefs.getBoolean(K_SHOW_SPOTIFY_LIKED, d.showSpotifyLiked),
             playlistGrid = prefs.getBoolean(K_PLAYLIST_GRID, d.playlistGrid),
+            accentSongTitles = prefs.getBoolean(K_ACCENT_SONG_TITLES, d.accentSongTitles),
             playlistLarge = prefs.getBoolean(K_PLAYLIST_LARGE, d.playlistLarge),
             downloadOnPlaylistAdd = prefs.getBoolean(K_DOWNLOAD_PLAYLIST, d.downloadOnPlaylistAdd),
             downloadOnLike = prefs.getBoolean(K_DOWNLOAD_LIKE, d.downloadOnLike),
@@ -256,6 +310,8 @@ class SettingsStore(context: Context) {
             whatsNewSeen = prefs.getString(K_WHATS_NEW_SEEN, null),
             backgroundStyle = BackgroundStyle.entries.firstOrNull { it.name == prefs.getString(K_BACKGROUND, null) }
                 ?: d.backgroundStyle,
+            backgroundTint = prefs.getInt(K_BACKGROUND_TINT, d.backgroundTint).coerceIn(0, 100),
+            backgroundBlur = prefs.getInt(K_BACKGROUND_BLUR, d.backgroundBlur).coerceIn(0, 100),
             playerSlider = PlayerSliderStyle.entries.firstOrNull { it.name == prefs.getString(K_PLAYER_SLIDER, null) }
                 ?: d.playerSlider,
             playerSliderThickness = prefs.getInt(K_SLIDER_THICKNESS, d.playerSliderThickness)
@@ -268,6 +324,19 @@ class SettingsStore(context: Context) {
             artSwipe = prefs.getBoolean(K_ART_SWIPE, d.artSwipe),
             playButton = PlayButtonStyle.entries.firstOrNull { it.name == prefs.getString(K_PLAY_BUTTON, null) }
                 ?: d.playButton,
+            lyricsSlider = PlayerSliderStyle.entries.firstOrNull { it.name == prefs.getString(K_LYRICS_SLIDER, null) }
+                ?: d.lyricsSlider,
+            lyricsSliderThickness = prefs.getInt(K_LYRICS_THICKNESS, d.lyricsSliderThickness)
+                .coerceIn(MIN_SLIDER_THICKNESS, MAX_SLIDER_THICKNESS),
+            lyricsPlayButton = PlayButtonStyle.entries.firstOrNull { it.name == prefs.getString(K_LYRICS_PLAY_BUTTON, null) }
+                ?: d.lyricsPlayButton,
+            lyricsHeader = prefs.getBoolean(K_LYRICS_HEADER, d.lyricsHeader),
+            playerSliderAccent = prefs.getBoolean(K_PLAYER_SLIDER_ACCENT, d.playerSliderAccent),
+            lyricsSliderAccent = prefs.getBoolean(K_LYRICS_SLIDER_ACCENT, d.lyricsSliderAccent),
+            lyricsPlayAccent = prefs.getBoolean(K_LYRICS_PLAY_ACCENT, d.lyricsPlayAccent),
+            lyricsSliderSync = prefs.getBoolean(K_LYRICS_SLIDER_SYNC, d.lyricsSliderSync),
+            lyricsPlaySync = prefs.getBoolean(K_LYRICS_PLAY_SYNC, d.lyricsPlaySync),
+            lyricsAccentText = prefs.getBoolean(K_LYRICS_ACCENT_TEXT, d.lyricsAccentText),
             playerArtTint = prefs.getInt(K_ART_TINT, d.playerArtTint).coerceIn(0, 90),
             playerColorsTint = prefs.getInt(K_COLORS_TINT, d.playerColorsTint).coerceIn(0, 90),
             playerArtZoom = prefs.getInt(K_ART_ZOOM, d.playerArtZoom).coerceIn(100, 200),
@@ -279,6 +348,7 @@ class SettingsStore(context: Context) {
             miniColorsTint = prefs.getInt(K_MINI_COLORS_TINT, d.miniColorsTint).coerceIn(0, 90),
             miniColorsStages = prefs.getInt(K_MINI_COLORS_STAGES, d.miniColorsStages).coerceIn(2, MAX_STAGES),
             showQualityBadge = prefs.getBoolean(K_QUALITY_BADGE, d.showQualityBadge),
+            playerMatchAccent = prefs.getBoolean(K_PLAYER_ACCENT, d.playerMatchAccent),
             doubleTapLike = prefs.getBoolean(K_DOUBLE_TAP_LIKE, d.doubleTapLike),
             footerThree = prefs.getBoolean(K_FOOTER_THREE, d.footerThree),
             footerButtons = prefs.getString(K_FOOTER_BUTTONS, null)
@@ -286,6 +356,9 @@ class SettingsStore(context: Context) {
                 ?.mapNotNull { n -> FooterButton.entries.firstOrNull { it.name == n } }
                 ?.takeIf { it.size == 3 }
                 ?: d.footerButtons,
+            miniAccentTitle = prefs.getBoolean(K_MINI_ACCENT_TITLE, d.miniAccentTitle),
+            miniAccentProgress = prefs.getBoolean(K_MINI_ACCENT_PROGRESS, d.miniAccentProgress),
+            miniAccentPlay = prefs.getBoolean(K_MINI_ACCENT_PLAY, d.miniAccentPlay),
             miniRounding = MiniRounding.entries.firstOrNull { it.name == prefs.getString(K_MINI_ROUNDING, null) }
                 ?: d.miniRounding,
             playerBackground = BackgroundStyle.entries.firstOrNull { it.name == prefs.getString(K_PLAYER_BG, null) }
@@ -325,15 +398,19 @@ class SettingsStore(context: Context) {
         const val K_LYRICS_PROVIDERS = "lyricsProviders"
         const val K_PREFER_SYNCED = "preferSyncedLyrics"
         const val K_SHOW_EXPLORE = "showExplore"
+        const val K_HOME_FEED = "homeFeed"
         const val K_SHOW_LIKED = "showLikedSongs"
         const val K_SHOW_SPOTIFY_LIKED = "showSpotifyLiked"
         const val K_PLAYLIST_GRID = "playlistGrid"
+        const val K_ACCENT_SONG_TITLES = "accentSongTitles"
         const val K_PLAYLIST_LARGE = "playlistLarge"
         const val K_DOWNLOAD_PLAYLIST = "downloadOnPlaylistAdd"
         const val K_DOWNLOAD_LIKE = "downloadOnLike"
         const val K_NEW_PLAYLIST = "newPlaylistHome"
         const val K_WHATS_NEW_SEEN = "whatsNewSeen"
         const val K_BACKGROUND = "backgroundStyle"
+        const val K_BACKGROUND_TINT = "backgroundTint"
+        const val K_BACKGROUND_BLUR = "backgroundBlur"
         const val K_PLAYER_SLIDER = "playerSlider"
         const val K_SLIDER_THICKNESS = "playerSliderThickness"
         const val K_MINI_PROGRESS = "miniProgress"
@@ -343,6 +420,16 @@ class SettingsStore(context: Context) {
         const val K_PLAYER_HEADER = "playerHeader"
         const val K_ART_SWIPE = "artSwipe"
         const val K_PLAY_BUTTON = "playButton"
+        const val K_LYRICS_SLIDER = "lyricsSlider"
+        const val K_LYRICS_THICKNESS = "lyricsSliderThickness"
+        const val K_LYRICS_PLAY_BUTTON = "lyricsPlayButton"
+        const val K_LYRICS_HEADER = "lyricsHeader"
+        const val K_PLAYER_SLIDER_ACCENT = "playerSliderAccent"
+        const val K_LYRICS_SLIDER_ACCENT = "lyricsSliderAccent"
+        const val K_LYRICS_PLAY_ACCENT = "lyricsPlayAccent"
+        const val K_LYRICS_SLIDER_SYNC = "lyricsSliderSync"
+        const val K_LYRICS_PLAY_SYNC = "lyricsPlaySync"
+        const val K_LYRICS_ACCENT_TEXT = "lyricsAccentText"
         const val K_ART_TINT = "playerArtTint"
         const val K_COLORS_TINT = "playerColorsTint"
         const val K_ART_ZOOM = "playerArtZoom"
@@ -354,10 +441,14 @@ class SettingsStore(context: Context) {
         const val K_MINI_COLORS_TINT = "miniColorsTint"
         const val K_MINI_COLORS_STAGES = "miniColorsStages"
         const val K_QUALITY_BADGE = "showQualityBadge"
+        const val K_PLAYER_ACCENT = "playerMatchAccent"
         const val K_DOUBLE_TAP_LIKE = "doubleTapLike"
         const val K_FOOTER_THREE = "footerThree"
         const val K_FOOTER_BUTTONS = "footerButtons"
         const val K_MINI_ROUNDING = "miniRounding"
+        const val K_MINI_ACCENT_TITLE = "miniAccentTitle"
+        const val K_MINI_ACCENT_PROGRESS = "miniAccentProgress"
+        const val K_MINI_ACCENT_PLAY = "miniAccentPlay"
         const val K_PLAYER_BG = "playerBackground"
         const val K_MINI_BG = "miniBackground"
     }

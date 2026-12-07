@@ -146,11 +146,12 @@ internal fun ArtworkStack(
         scope.launch {
             val end = direction * widthPx * THROW_DISTANCE
             // From a swipe: a no-bounce spring that starts at the finger's speed and glides off.
-            // From the skip button (no speed to carry): a timed ease-in-out.
+            // From the skip button (no speed to carry): a timed ease-in-out (easeInOutCubic), so
+            // the card eases away from rest and slows smoothly into place rather than snapping.
             val flung = sign(velocity) == direction && abs(velocity) > 0f
             val spec: androidx.compose.animation.core.AnimationSpec<Float> =
-                if (flung) spring(dampingRatio = 1f, stiffness = 260f, visibilityThreshold = 1f)
-                else tween(340, easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0f, 1f))
+                if (flung) spring(dampingRatio = 1f, stiffness = 170f, visibilityThreshold = 1f)
+                else tween(520, easing = androidx.compose.animation.core.CubicBezierEasing(0.65f, 0f, 0.35f, 1f))
             var changed = false
             fun change() {
                 if (changed) return
