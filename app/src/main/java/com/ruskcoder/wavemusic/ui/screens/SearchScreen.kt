@@ -92,6 +92,8 @@ class SearchController {
     var submitted by mutableStateOf<String?>(null)
     var filter by mutableStateOf<SearchFilter?>(null)
     var focused by mutableStateOf(false)
+    /** Search Spotify instead of YouTube Music (only with a linked account). */
+    var spotify by mutableStateOf(false)
     val focus = FocusRequester()
 
     /** Something was played from this search; leaving the tab then starts the next search fresh. */
@@ -177,6 +179,8 @@ fun SearchScreen(controller: SearchController, contentPadding: PaddingValues) {
     }
     if (submitted == null || controller.focused && controller.field.text != submitted) {
         Suggestions(controller, contentPadding)
+    } else if (controller.spotify && LocalApp.current.wave.spotify.account.state.collectAsState().value.signedIn) {
+        SpotifyResults(controller, submitted, contentPadding)
     } else {
         Results(controller, submitted, contentPadding)
     }
@@ -334,7 +338,8 @@ private fun Results(controller: SearchController, query: String, contentPadding:
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = contentPadding.calculateTopPadding(), bottom = contentPadding.calculateBottomPadding()),
     ) {
-        stickyHeader(key = "chips") {
+        stickyHeader(key = "chips") { Column {
+            if (app.wave.spotify.account.state.collectAsState().value.signedIn) SourceChips(controller)
             LazyRow(
                 Modifier.fillMaxWidth().padding(vertical = 8.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -347,7 +352,7 @@ private fun Results(controller: SearchController, query: String, contentPadding:
                     }
                 }
             }
-        }
+        } }
         when (load) {
             Load.Loading -> item { LoadingState() }
             is Load.Failed -> item { ErrorState(load.message, retry::retry) }
@@ -361,6 +366,28 @@ private fun Results(controller: SearchController, query: String, contentPadding:
                 if (continuation != null) item(key = "more") { LoadingState() }
             }
         }
+    }
+}
+
+/** YouTube Music or Spotify: which one is searched. */
+@Composable
+private fun SourceChips(controller: SearchController) {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Chip("YouTube Music", !controller.spotify) { controller.spotify = false }
+        Chip("Spotify", controller.spotify) { controller.spotify = true }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SpotifyResults(controller: SearchController, query: String, contentPadding: PaddingValues) {
+    val results = com.ruskcoder.wavemusic.ui.spotify.rememberSpotifySearch(query)
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = contentPadding.calculateTopPadding(), bottom = contentPadding.calculateBottomPadding()),
+    ) {
+        stickyHeader(key = "sources") { Box(Modifier.padding(bottom = 8.dp)) { SourceChips(controller) } }
+        results()
     }
 }
 

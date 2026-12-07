@@ -28,13 +28,24 @@ data class LibraryState(
     val recentSearches: List<String> = emptyList(),
     val syncing: Boolean = false,
     val syncError: String? = null,
+    val folders: List<PlaylistFolder> = emptyList(),
+    /** The user's own order of each place's list: playlist IDs and "folder:<id>", top level only. */
+    val order: Map<String, List<String>> = emptyMap(),
 )
 
-/** Where a song can be added: a local playlist or one in the YouTube Music account. */
+/**
+ * A folder of playlists in the Library, from one place: [provider] is "youtube", "spotify" or
+ * "local", and [items] the IDs of its playlists there, in order.
+ */
+data class PlaylistFolder(val id: String, val name: String, val provider: String, val items: List<String>)
+
+/** Where a song can be added: a local playlist, or one in the YouTube Music or Spotify account. */
 sealed interface PlaylistTarget {
     val name: String
     data class Local(val id: String, override val name: String) : PlaylistTarget
     data class Account(val id: String, override val name: String) : PlaylistTarget
+    /** Songs go there as Spotify tracks, which the add-to-playlist menu finds first. */
+    data class Spotify(val uri: String, override val name: String) : PlaylistTarget
 }
 
 /**
@@ -111,6 +122,7 @@ class LibraryStore(
                 val added = ytm.addToPlaylist(target.id, songs.map { it.videoId })
                 PlaylistPageCache.added(target.id, songs, added)
             }
+            is PlaylistTarget.Spotify -> error("Added through SpotifyStore")
         }
     }
 
@@ -141,6 +153,47 @@ class LibraryStore(
         deleteLocal(playlistId)
         refreshAccount()
         return id.isNotEmpty()
+    }
+
+    // ---- Folders -------------------------------------------------------------------------------
+
+    fun createFolder(name: String, provider: String) = mutate { s ->
+        s.copy(folders = s.folders + PlaylistFolder("folder-" + UUID.randomUUID().toString().take(8), name, provider, emptyList()))
+    }
+
+    fun renameFolder(id: String, name: String) = mutate { s -> s.copy(folders = s.folders.map { if (it.id == id) it.copy(name = name) else it }) }
+
+    /** The playlists go back to the top level. */
+    fun deleteFolder(id: String) = mutate { s -> s.copy(folders = s.folders.filterNot { it.id == id }) }
+
+    /** Puts [items] in the folder, taking them out of any other: a playlist is in one folder at most. */
+    fun setFolderItems(id: String, items: List<String>) = mutate { s ->
+        s.copy(folders = s.folders.map { f -> if (f.id == id) f.copy(items = items.distinct()) else f.copy(items = f.items - items.toSet()) })
+    }
+
+    /** Sets the order of [provider]'s top level, and the order inside its folders. */
+    fun arrange(provider: String, top: List<String>, inside: Map<String, List<String>>) = mutate { s ->
+        val moved = inside.values.flatten().toSet()
+        s.copy(
+            order = s.order + (provider to top),
+            folders = s.folders.map { f ->
+                inside[f.id]?.let { f.copy(items = it) } ?: if (f.provider == provider) f.copy(items = f.items - moved) else f
+            },
+        )
+    }
+
+    /** A playlist saved from someone else: taken out of the account's library. */
+    suspend fun removeSavedPlaylist(id: String) {
+        ytm.setSaved(id, false)
+        _state.update { s -> s.copy(accountPlaylists = s.accountPlaylists.filterNot { it.id == id }) }
+    }
+
+    /** Whether the account's playlist [item] is the user's own rather than one they saved. */
+    fun isOwn(item: com.ruskcoder.wavemusic.data.innertube.PlaylistItem, accountName: String?): Boolean {
+        if (pendingCreated.containsKey(item.id) || item.id == "LM" || item.id == "SE") return true
+        // The grid says "Playlist • Author • 12 songs"; your own name the author, or no author at all.
+        val authors = item.subtitle.split(" • ").map { it.trim() }.filter { p -> p.isNotEmpty() && p != "Playlist" && p != "Private" && p != "Unlisted" && p != "Public" && p.none(Char::isDigit) }
+        return authors.isEmpty() || (accountName != null && authors.any { it.equals(accountName, ignoreCase = true) })
     }
 
     // ---- Albums and artists ------------------------------------------------------------------
@@ -225,6 +278,8 @@ class LibraryStore(
             .put("albums", JSONArray(s.albums.map(::albumJson)))
             .put("artists", JSONArray(s.artists.map { JSONObject().put("id", it.id).put("title", it.title).put("subtitle", it.subtitle).put("thumbnail", it.thumbnail) }))
             .put("recent", JSONArray(s.recentSearches))
+            .put("order", JSONObject(s.order.mapValues { JSONArray(it.value) }))
+            .put("folders", JSONArray(s.folders.map { JSONObject().put("id", it.id).put("name", it.name).put("provider", it.provider).put("items", JSONArray(it.items)) }))
             // The account's playlists as last loaded, so the library shows them straight away on
             // the next launch while they refresh.
             .put("account", JSONArray(s.accountPlaylists.map { JSONObject().put("id", it.id).put("title", it.title).put("subtitle", it.subtitle).put("thumbnail", it.thumbnail) }))
@@ -244,6 +299,12 @@ class LibraryStore(
                 albums = root.objects("albums").map(::albumFrom),
                 artists = root.objects("artists").map {
                     ArtistItem(it.getString("id"), it.getString("title"), it.optString("subtitle"), it.optStringOrNull("thumbnail"))
+                },
+                order = root.optJSONObject("order")?.let { o ->
+                    o.keys().asSequence().associateWith { k -> o.getJSONArray(k).let { a -> (0 until a.length()).map(a::getString) } }
+                }.orEmpty(),
+                folders = root.objects("folders").map { f ->
+                    PlaylistFolder(f.getString("id"), f.getString("name"), f.getString("provider"), f.optJSONArray("items")?.let { a -> (0 until a.length()).map(a::getString) }.orEmpty())
                 },
                 recentSearches = root.optJSONArray("recent")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty(),
                 accountPlaylists = root.objects("account").map {

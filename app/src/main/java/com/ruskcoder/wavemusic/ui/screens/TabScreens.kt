@@ -34,6 +34,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
@@ -52,6 +55,7 @@ import com.ruskcoder.wavemusic.ui.components.WaveIcon
 import com.ruskcoder.wavemusic.ui.components.controlTint
 import com.ruskcoder.wavemusic.ui.menus.askText
 import com.ruskcoder.wavemusic.ui.menus.askNewPlaylist
+import com.ruskcoder.wavemusic.ui.menus.newPlaylist
 import com.ruskcoder.wavemusic.ui.menus.openItem
 import com.ruskcoder.wavemusic.ui.menus.showAlbumMenu
 import com.ruskcoder.wavemusic.ui.menus.showArtistMenu
@@ -62,6 +66,7 @@ import com.ruskcoder.wavemusic.ui.nav.Load
 import com.ruskcoder.wavemusic.ui.nav.Retry
 import com.ruskcoder.wavemusic.ui.nav.Route
 import com.ruskcoder.wavemusic.ui.nav.rememberLoad
+import com.ruskcoder.wavemusic.ui.spotify.spotifyShelves
 import com.ruskcoder.wavemusic.ui.theme.LocalWaveColors
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -102,6 +107,7 @@ fun HomeScreen(contentPadding: PaddingValues) {
     var continuation by remember(page) { mutableStateOf(if (page === HomeCache.page) HomeCache.continuation else page?.continuation) }
     var busy by remember { mutableStateOf(false) }
     val listState = HomeCache.listState
+    val spotifyHome = com.ruskcoder.wavemusic.ui.spotify.rememberSpotifyHome(retry.tick)
     // Pull to refresh: refetches the feed (the cached page stays up until the new one arrives).
     var refreshing by remember { mutableStateOf(false) }
     LaunchedEffect(page) { refreshing = false }
@@ -161,6 +167,7 @@ fun HomeScreen(contentPadding: PaddingValues) {
                 }
             }
         }
+        spotifyShelves(spotifyHome, app)
         when (load) {
             Load.Loading -> item { LoadingState() }
             is Load.Failed -> item { ErrorState(load.message, retry::retry) }
@@ -214,10 +221,136 @@ fun LibraryScreen(contentPadding: PaddingValues) {
     val signedIn = app.ytm.signedIn
     val likes by app.wave.likes.state.collectAsState()
     val librarySettings by app.player.settings.collectAsState()
+    val spotify by app.wave.spotify.state.collectAsState()
+    val spotifyAccount by app.wave.spotify.account.state.collectAsState()
     val downloads = rememberDownloadsView()
+    // Which folders are open; kept while the app is open.
+    val openFolders = rememberSaveable(saver = androidx.compose.runtime.saveable.listSaver<androidx.compose.runtime.snapshots.SnapshotStateList<String>, String>({ it.toList() }, { androidx.compose.runtime.mutableStateListOf(*it.toTypedArray()) })) { androidx.compose.runtime.mutableStateListOf<String>() }
+    // Each section's playlists and folders, held so a drag can rearrange them.
+    val shelves = remember { listOf(PlaylistShelf("youtube", "a"), PlaylistShelf("spotify", "sp"), PlaylistShelf("local", "l")) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val edges = PaddingValues(top = contentPadding.calculateTopPadding(), bottom = contentPadding.calculateBottomPadding())
+    // Only within one section: other rows, and other services' playlists, stay put.
+    fun moved(from: Any, to: Any) {
+        val shelf = shelves.firstOrNull { it.owns(from) } ?: return
+        if (shelf.owns(to) && shelf.move(from, to, openFolders)) {
+            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentFrequentTick)
+        }
+    }
+    val listState = rememberLazyListState()
+    val reorder = sh.calvin.reorderable.rememberReorderableLazyListState(listState, scrollThresholdPadding = edges) { from, to -> moved(from.key, to.key) }
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val reorderGrid = sh.calvin.reorderable.rememberReorderableLazyGridState(gridState, scrollThresholdPadding = edges) { from, to -> moved(from.key, to.key) }
+    val accountName = app.wave.account.info.collectAsState().value?.name
+    val grid = tab == LibraryTab.Playlists && librarySettings.playlistGrid
+
     // Pull to refresh: reloads the YouTube Music account's playlists (this phone's are always current).
     var refreshing by remember { mutableStateOf(false) }
     val refreshScope = androidx.compose.runtime.rememberCoroutineScope()
+
+    val chips: @Composable () -> Unit = {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LibraryTab.entries.forEach { t ->
+                val selected = t == tab
+                Text(
+                    t.label,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (selected) colors.onAccent else colors.content,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (selected) colors.accent else controlTint())
+                        .clickable { tab = t }
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                )
+            }
+        }
+    }
+
+    /** The Playlists tab, into a list or a grid. */
+    fun PlaylistsScope.playlists() {
+        full("chips", chips)
+        full("new") {
+            ActionRow(Icons.Plus, "New playlist", if (signedIn || spotifyAccount.signedIn) "Choose a service" else "Saved on this phone") {
+                app.askNewPlaylist { name, home -> app.newPlaylist(name, home) }
+            }
+        }
+        // Signed in, it sits with the YouTube Music playlists instead.
+        if (librarySettings.showLikedSongs && !signedIn) {
+            full("liked") {
+                val count = likes.songs.size
+                ActionRow(Icons.Heart, "Liked songs", "$count ${if (count == 1) "song" else "songs"}") { app.open(Route.LikedSongs) }
+            }
+        }
+        if (signedIn) {
+            val account = library.accountPlaylists.filter { it.id != "LM" && it.id != "SE" }
+            full("acc-h") {
+                FolderSectionLabel("YouTube Music", library.syncing, onNewFolder = { app.askNewFolder("youtube") }) {
+                    app.askNewPlaylist(com.ruskcoder.wavemusic.ui.menus.PlaylistHome.YouTube) { name, home -> app.newPlaylist(name, home) }
+                }
+            }
+            if (librarySettings.showLikedSongs) {
+                full("liked") {
+                    val count = likes.songs.size
+                    ActionRow(Icons.Heart, "Liked songs", "$count ${if (count == 1) "song" else "songs"}") { app.open(Route.LikedSongs) }
+                }
+            }
+            val entries = account.map { p ->
+                // Saved from someone else: its menu takes it out of the library instead of deleting it.
+                val own = app.library.isOwn(p, accountName)
+                // Your own: just the song count. Someone else's: who made it, then the count.
+                val parts = p.subtitle.split(" • ").map { it.trim() }.filter { it.isNotEmpty() && it != "Playlist" && it != "Private" && it != "Unlisted" && it != "Public" }
+                val counts = (if (own) parts.filter { part -> part.any { it.isDigit() } } else parts).joinToString(" • ").ifBlank { "Playlist" }
+                FolderEntry(p.id, p.title, counts, p.thumbnail, open = { app.openPlaylist(p) }, more = { app.showPlaylistMenu(p, owned = own, saved = !own) })
+            }
+            val shelf = shelves[0]
+            shelf(app, shelf, shelf.rows(library.folders, entries, library.order["youtube"], openFolders), "YouTube Music", entries, openFolders)
+        }
+        if (spotifyAccount.signedIn) {
+            full("sp-h") {
+                FolderSectionLabel("Spotify", spotify.syncing, onNewFolder = { app.askNewFolder("spotify") }) {
+                    app.askNewPlaylist(com.ruskcoder.wavemusic.ui.menus.PlaylistHome.Spotify) { name, home -> app.newPlaylist(name, home) }
+                }
+            }
+            if (spotifyAccount.expired) {
+                full("sp-expired") { ActionRow(Icons.LogIn, "Sign in again", "Your Spotify session ended") { app.open(Route.SpotifyLogin) } }
+            }
+            spotify.error?.takeIf { !spotifyAccount.expired }?.let { e -> full("sp-error") { GroupLabel(e) } }
+            if (librarySettings.showSpotifyLiked) {
+                full("sp-liked") {
+                    ActionRow(Icons.Heart, "Liked Songs", "On Spotify") {
+                        app.open(Route.SpotifyPlaylist(com.ruskcoder.wavemusic.data.spotify.LIKED_URI, "Liked Songs", null))
+                    }
+                }
+            }
+            val entries = spotify.playlists.map { p ->
+                val item = p.asItem()
+                FolderEntry(p.uri, p.name, item.subtitle, p.art, open = { app.openPlaylist(item) }, more = { app.showPlaylistMenu(item) })
+            }
+            val shelf = shelves[1]
+            shelf(app, shelf, shelf.rows(library.folders, entries, library.order["spotify"], openFolders), "Spotify", entries, openFolders)
+        }
+        if (library.playlists.isNotEmpty()) {
+            full("local-h") {
+                FolderSectionLabel("On this phone", false, onNewFolder = { app.askNewFolder("local") }) {
+                    app.askNewPlaylist(com.ruskcoder.wavemusic.ui.menus.PlaylistHome.Local) { name, home -> app.newPlaylist(name, home) }
+                }
+            }
+        }
+        val localEntries = library.playlists.map { p ->
+            FolderEntry(
+                p.id, p.name, "${p.songs.size} ${if (p.songs.size == 1) "song" else "songs"}", p.songs.firstOrNull()?.thumbnailUrl,
+                open = { app.open(Route.LocalPlaylist(p.id)) },
+                more = { app.showLocalPlaylistMenu(p, signedIn) },
+                artwork = { m -> Collage(p.songs, m) },
+            )
+        }
+        val localShelf = shelves[2]
+        shelf(app, localShelf, localShelf.rows(library.folders, localEntries, library.order["local"], openFolders), "Phone", localEntries, openFolders)
+    }
 
     RefreshableList(
         refreshing = refreshing,
@@ -226,104 +359,49 @@ fun LibraryScreen(contentPadding: PaddingValues) {
             refreshScope.launch {
                 app.library.refreshAccount()
                 app.wave.likes.refresh()
+                app.wave.spotify.refresh()
                 refreshing = false
             }
         },
         topPadding = contentPadding.calculateTopPadding(),
     ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = contentPadding.calculateTopPadding(), bottom = contentPadding.calculateBottomPadding()),
-    ) {
-        item(key = "chips") {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                LibraryTab.entries.forEach { t ->
-                    val selected = t == tab
-                    Text(
-                        t.label,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (selected) colors.onAccent else colors.content,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (selected) colors.accent else controlTint())
-                            .clickable { tab = t }
-                            .padding(horizontal = 16.dp, vertical = 9.dp),
-                    )
-                }
-            }
+    if (grid) {
+        androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+            columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(if (librarySettings.playlistLarge) 2 else 3),
+            state = gridState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = edges,
+        ) {
+            GridPlaylists(this, reorderGrid, haptics).playlists()
         }
+    } else {
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = edges,
+    ) {
         when (tab) {
-            LibraryTab.Playlists -> {
-                item(key = "new") {
-                    ActionRow(Icons.Plus, "New playlist", if (signedIn) "On YouTube Music or this phone" else "Saved on this phone") {
-                        app.askNewPlaylist { name, toAccount ->
-                            app.scope.launch {
-                                val target = app.library.createPlaylist(name, toAccount = toAccount)
-                                app.toast("Created ${target.name}")
-                            }
-                        }
-                    }
-                }
-                if (librarySettings.showLikedSongs) {
-                    item(key = "liked") {
-                        val count = likes.songs.size
-                        ActionRow(Icons.Heart, "Liked songs", "$count ${if (count == 1) "song" else "songs"}") {
-                            app.open(Route.LikedSongs)
-                        }
-                    }
-                }
-                if (signedIn) {
-                    val account = library.accountPlaylists.filter { it.id != "LM" && it.id != "SE" }
-                    if (account.isNotEmpty() || library.syncing) {
-                        item(key = "acc-h") { GroupLabel("YouTube Music", loading = library.syncing) }
-                    }
-                    items(account, key = { "a-${it.id}" }) { p ->
-                        // Your own playlists: no author line, just the song count where YouTube gives one.
-                        val counts = p.subtitle.split(" • ").filter { part -> part.any { it.isDigit() } }
-                        ItemRow(p.copy(subtitle = counts.joinToString(" • ").ifBlank { "Playlist" }), onClick = { app.openPlaylist(p) }, onMore = { app.showPlaylistMenu(p, owned = true) })
-                    }
-                }
-                if (library.playlists.isNotEmpty()) {
-                    item(key = "local-h") { GroupLabel("On this phone") }
-                }
-                items(library.playlists, key = { "l-${it.id}" }) { p ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = com.ruskcoder.wavemusic.ui.components.RowOuterInset)
-                            .clip(RoundedCornerShape(com.ruskcoder.wavemusic.ui.components.RowRadius))
-                            .clickable { app.open(Route.LocalPlaylist(p.id)) }
-                            .padding(start = com.ruskcoder.wavemusic.ui.components.RowInset, top = com.ruskcoder.wavemusic.ui.components.RowInset, bottom = com.ruskcoder.wavemusic.ui.components.RowInset),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Collage(p.songs, Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)))
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(p.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = colors.content, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("Playlist • ${p.songs.size} songs", fontSize = 13.sp, color = colors.contentDim)
-                        }
-                        com.ruskcoder.wavemusic.ui.components.IconCircle(Icons.More, onClick = { app.showLocalPlaylistMenu(p, signedIn) }, tint = colors.contentDim)
-                    }
-                }
-            }
+            LibraryTab.Playlists -> ListPlaylists(this, reorder, haptics, playlistRowArt(librarySettings.playlistLarge)).playlists()
             LibraryTab.Albums -> {
+                item(key = "chips") { chips() }
                 if (library.albums.isEmpty()) item { EmptyState("No saved albums", "Tap the bookmark on an album to save it here.") }
                 items(library.albums, key = { "al-${it.id}" }) { a ->
                     ItemRow(a, onClick = { app.openItem(a) }, onMore = { app.showAlbumMenu(a) })
                 }
             }
             LibraryTab.Artists -> {
+                item(key = "chips") { chips() }
                 if (library.artists.isEmpty()) item { EmptyState("No followed artists", "Follow an artist from their page to see them here.") }
                 items(library.artists, key = { "ar-${it.id}" }) { a ->
                     ItemRow(a, onClick = { app.openItem(a) }, onMore = { app.showArtistMenu(a) })
                 }
             }
-            LibraryTab.Downloads -> downloadsTab(downloads, app)
+            LibraryTab.Downloads -> {
+                item(key = "chips") { chips() }
+                downloadsTab(downloads, app)
+            }
         }
+    }
     }
     }
 }

@@ -38,12 +38,19 @@ data class SpeedSettings(
     val showExplore: Boolean = true,
     /** The Liked songs row in the Library. */
     val showLikedSongs: Boolean = true,
+    val showSpotifyLiked: Boolean = true,
+    /** The Library's playlists as a grid of cards instead of a list of rows. */
+    val playlistGrid: Boolean = false,
+    /** Large playlists: 2 cards across instead of 3, or bigger rows. */
+    val playlistLarge: Boolean = false,
     /** Songs added to a playlist here are downloaded too. */
     val downloadOnPlaylistAdd: Boolean = false,
     /** Songs liked here are downloaded too. */
     val downloadOnLike: Boolean = false,
     /** What sits behind the pages: the playing song's art, its colours, or plain. */
     val backgroundStyle: BackgroundStyle = BackgroundStyle.Artwork,
+    /** Where the last new playlist was made: "local", "youtube" or "spotify". */
+    val newPlaylistHome: String? = null,
     /** The newest What's new entry the user has opened the list since ("version@date"). */
     val whatsNewSeen: String? = null,
     /** How the full player's seek bar is drawn. */
@@ -179,8 +186,12 @@ class SettingsStore(context: Context) {
             .putBoolean(K_PREFER_SYNCED, next.preferSyncedLyrics)
             .putBoolean(K_SHOW_EXPLORE, next.showExplore)
             .putBoolean(K_SHOW_LIKED, next.showLikedSongs)
+            .putBoolean(K_SHOW_SPOTIFY_LIKED, next.showSpotifyLiked)
+            .putBoolean(K_PLAYLIST_GRID, next.playlistGrid)
+            .putBoolean(K_PLAYLIST_LARGE, next.playlistLarge)
             .putBoolean(K_DOWNLOAD_PLAYLIST, next.downloadOnPlaylistAdd)
             .putBoolean(K_DOWNLOAD_LIKE, next.downloadOnLike)
+            .putString(K_NEW_PLAYLIST, next.newPlaylistHome)
             .putString(K_WHATS_NEW_SEEN, next.whatsNewSeen)
             .putString(K_BACKGROUND, next.backgroundStyle.name)
             .putString(K_PLAYER_SLIDER, next.playerSlider.name)
@@ -236,8 +247,12 @@ class SettingsStore(context: Context) {
             preferSyncedLyrics = prefs.getBoolean(K_PREFER_SYNCED, d.preferSyncedLyrics),
             showExplore = prefs.getBoolean(K_SHOW_EXPLORE, d.showExplore),
             showLikedSongs = prefs.getBoolean(K_SHOW_LIKED, d.showLikedSongs),
+            showSpotifyLiked = prefs.getBoolean(K_SHOW_SPOTIFY_LIKED, d.showSpotifyLiked),
+            playlistGrid = prefs.getBoolean(K_PLAYLIST_GRID, d.playlistGrid),
+            playlistLarge = prefs.getBoolean(K_PLAYLIST_LARGE, d.playlistLarge),
             downloadOnPlaylistAdd = prefs.getBoolean(K_DOWNLOAD_PLAYLIST, d.downloadOnPlaylistAdd),
             downloadOnLike = prefs.getBoolean(K_DOWNLOAD_LIKE, d.downloadOnLike),
+            newPlaylistHome = prefs.getString(K_NEW_PLAYLIST, null),
             whatsNewSeen = prefs.getString(K_WHATS_NEW_SEEN, null),
             backgroundStyle = BackgroundStyle.entries.firstOrNull { it.name == prefs.getString(K_BACKGROUND, null) }
                 ?: d.backgroundStyle,
@@ -311,8 +326,12 @@ class SettingsStore(context: Context) {
         const val K_PREFER_SYNCED = "preferSyncedLyrics"
         const val K_SHOW_EXPLORE = "showExplore"
         const val K_SHOW_LIKED = "showLikedSongs"
+        const val K_SHOW_SPOTIFY_LIKED = "showSpotifyLiked"
+        const val K_PLAYLIST_GRID = "playlistGrid"
+        const val K_PLAYLIST_LARGE = "playlistLarge"
         const val K_DOWNLOAD_PLAYLIST = "downloadOnPlaylistAdd"
         const val K_DOWNLOAD_LIKE = "downloadOnLike"
+        const val K_NEW_PLAYLIST = "newPlaylistHome"
         const val K_WHATS_NEW_SEEN = "whatsNewSeen"
         const val K_BACKGROUND = "backgroundStyle"
         const val K_PLAYER_SLIDER = "playerSlider"

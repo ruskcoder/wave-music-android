@@ -42,6 +42,17 @@ import com.ruskcoder.wavemusic.ui.nav.rememberLoad
 import com.ruskcoder.wavemusic.ui.nav.rememberPageLoad
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.collectAsState
+import com.ruskcoder.wavemusic.data.spotify.LIKED_URI
+import com.ruskcoder.wavemusic.data.spotify.SpotifyTrack
+import com.ruskcoder.wavemusic.ui.components.LocalNowPlaying
+import com.ruskcoder.wavemusic.ui.spotify.playSpotify
+import com.ruskcoder.wavemusic.ui.spotify.showSpotifyMenu
+import com.ruskcoder.wavemusic.ui.spotify.showSpotifyTrackMenu
+import com.ruskcoder.wavemusic.ui.spotify.spotifyRadio
+import com.ruskcoder.wavemusic.ui.spotify.spotifyPlayNext
+import com.ruskcoder.wavemusic.ui.spotify.spotifyAddToQueue
+import com.ruskcoder.wavemusic.ui.spotify.spotifyTask
 
 /**
  * "24 songs • 1h 12m 5s". The count comes from the header when it has one (long playlists load in
@@ -123,114 +134,156 @@ fun OnlinePlaylistScreen(
     val item = PlaylistItem(id, title, page?.author ?: preview?.subtitle.orEmpty(), thumbnail)
     BindBar(title, listState, onMore = {
         // Every song already here: the menu needn't load them again.
-        app.showPlaylistMenu(item, owned = page?.editable == true, songs = if (page != null && continuation == null) songs.toList() else null)
+        app.showPlaylistMenu(item, owned = page?.editable == true, saved = page?.editable != true && app.library.state.value.accountPlaylists.any { it.id == id || it.id == "VL$id" || "VL" + it.id == id }, songs = if (page != null && continuation == null) songs.toList() else null)
     })
     val loading = page == null && load is Load.Loading
-    // The saved (or this session's) copy is up and the fresh one is still on its way.
-    val refreshing = page != null && (load is Load.Loading || (load as? Load.Ready)?.refreshing == true)
-    val query = rememberPageSearch()
-    val search = rememberPageSearchScroll(listState)
-    // YouTube's Liked songs list newest first; other playlists in the order songs were added.
-    val newestFirst = id == "LM"
-    var sort by rememberSort("playlist:$id", com.ruskcoder.wavemusic.data.SortOrder(com.ruskcoder.wavemusic.data.SongSort.DateAdded, descending = newestFirst))
-    // Re-sorted only when the songs or the sort change, not on every recomposition.
-    val sorted by remember(songs, sort) {
-        androidx.compose.runtime.derivedStateOf { com.ruskcoder.wavemusic.data.sortSongs(songs.withIndex().toList(), sort, newestFirst) { it.value } }
-    }
-    // Keyed like [sorted]: a new page brings a new song list, and this must follow it (keyed on
-    // nothing, it kept reading the first, empty list and taps played nothing).
-    val sortedSongs by remember(songs, sort) { androidx.compose.runtime.derivedStateOf { sorted.map { it.value } } }
+    val radioName = "$title radio"
+    val radioBusy = app.player.radioStarting.collectAsStateWithLifecycle().value == radioName
 
-    FrostedPage(art = art) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().pageSearchScroll(search),
-            contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
-        ) {
-            item(key = "header") {
-                if (subtitleOverride != null) {
-                    // From an artist the hero is just two lines: "Top songs" and the artist.
-                    ImmersiveHeader(
-                        art = art,
-                        title = title,
-                        subtitle = AnnotatedString(subtitleOverride),
-                        metadata = null,
-                        aspect = if (heroArt != null) 0.86f else 1f,
-                        loading = loading,
-                        showMetadata = false,
-                        onTitleTop = { search.titleTop = it },
-                        refreshing = refreshing,
-                    )
-                } else {
-                    // The same two lines loading and loaded: title, then song count and length.
-                    ImmersiveHeader(
-                        art = art,
-                        title = title,
-                        subtitle = page?.let { AnnotatedString(playlistStats(it, songs, continuation == null)) },
-                        metadata = null,
-                        aspect = if (heroArt != null) 0.86f else 1f,
-                        loading = loading,
-                        showMetadata = false,
-                        subtitleDim = true,
-                        onTitleTop = { search.titleTop = it },
-                        trailing = if (songs.size > 1) ({ SortButton(sort) { sort = it } }) else null,
-                        refreshing = refreshing,
-                    )
-                }
-            }
-            item(key = "actions") {
-                HeaderActions(
-                    onPlay = sortedSongs.takeIf { it.isNotEmpty() }?.let { { app.play(sortedSongs, 0, title) } },
-                    onShuffle = sortedSongs.takeIf { it.isNotEmpty() }?.let { { app.shuffle(sortedSongs, title) } },
-                ) {
-                    RoundAction(
-                        Icons.Radio,
-                        onClick = { app.player.playWatch(null, "RDAMPL$id", null, "$title radio") },
-                        enabled = !loading,
-                        busy = app.player.radioStarting.collectAsStateWithLifecycle().value == "$title radio",
-                    )
-                }
-            }
-            when {
-                page == null && load is Load.Failed -> item(key = "error") { ErrorState(load.message, retry::retry) }
-                page == null -> item(key = "loading") { SkeletonList() }
-                else -> {
-                    if (songs.isEmpty()) item(key = "empty") { EmptyState("This playlist is empty") }
-                    val shown = sorted.filter { it.value.matchesQuery(query) }
-                    if (songs.isNotEmpty() && shown.isEmpty()) item(key = "nomatch") { EmptyState(modifier = Modifier.animateItem(), title = "No songs match \"$query\"") }
-                    items(shown, key = { "p${it.index}-${it.value.videoId}" }) { entry ->
-                        val song = entry.value
-                        SongRow(
-                            song,
-                            modifier = Modifier.animateItem(),
-                            onClick = { app.play(sortedSongs, sorted.indexOf(entry).coerceAtLeast(0), title) },
-                            onMore = {
-                                val extras = if (page?.editable == true && song.setVideoId != null) {
-                                    listOf(
-                                        ExtraAction(Icons.Trash, "Remove from playlist", destructive = true) {
-                                            app.scope.launch {
-                                                runCatching { app.ytm.removeFromPlaylist(id, song.videoId, song.setVideoId) }
-                                                    .onSuccess {
-                                                        songs.remove(song)
-                                                        PlaylistPageCache.removed(id, song.videoId, song.setVideoId)
-                                                        app.toast("Removed from $title")
-                                                    }
-                                                    .onFailure { app.toast("Couldn't remove it") }
-                                            }
-                                        },
-                                    )
-                                } else {
-                                    emptyList()
+    SongListPage(
+        listState = listState,
+        contentPadding = contentPadding,
+        title = title,
+        art = art,
+        // From an artist the hero is just two lines: "Top songs" and the artist.
+        subtitle = subtitleOverride ?: page?.let { playlistStats(it, songs, continuation == null) },
+        subtitleDim = subtitleOverride == null,
+        // Your own playlist names its people only once others have joined it.
+        byline = page?.byline?.takeIf { (!page.editable || it.photos.size > 1) && subtitleOverride == null },
+        heroAspect = if (heroArt != null) 0.86f else 1f,
+        loading = loading,
+        // The saved (or this session's) copy is up and the fresh one is still on its way.
+        refreshing = page != null && (load is Load.Loading || (load as? Load.Ready)?.refreshing == true),
+        error = (load as? Load.Failed)?.message,
+        onRetry = retry::retry,
+        songs = if (page == null) null else songs,
+        song = { it },
+        key = { i, s -> "p$i-${s.videoId}" },
+        // YouTube's Liked songs list newest first; other playlists in the order songs were added.
+        sortKey = "playlist:$id",
+        newestFirst = id == "LM",
+        onPlay = { list, index, _ -> app.play(list, index, title) },
+        onShuffle = { app.shuffle(it, title) },
+        onSongMore = { song ->
+            val extras = if (page?.editable == true && song.setVideoId != null) {
+                listOf(
+                    ExtraAction(Icons.Trash, "Remove from playlist", destructive = true) {
+                        app.scope.launch {
+                            runCatching { app.ytm.removeFromPlaylist(id, song.videoId, song.setVideoId) }
+                                .onSuccess {
+                                    songs.remove(song)
+                                    PlaylistPageCache.removed(id, song.videoId, song.setVideoId)
+                                    app.toast("Removed from $title")
                                 }
-                                app.showSongMenu(song, extras)
-                            },
-                        )
-                    }
-                    if (continuation != null) item(key = "more") { LoadingState() }
-                }
+                                .onFailure { app.toast("Couldn't remove it") }
+                        }
+                    },
+                )
+            } else {
+                emptyList()
             }
-            item(key = "end") { Spacer(Modifier.height(24.dp)) }
-            searchFill(search)
+            app.showSongMenu(song, extras)
+        },
+        radio = PageRadio(enabled = !loading, busy = radioBusy) { app.player.playWatch(null, "RDAMPL$id", null, radioName) },
+        more = if (continuation != null) MoreSongs.Loading else MoreSongs.Done,
+    )
+}
+
+/**
+ * A Spotify playlist, album or Liked Songs: the same page as a YouTube Music one. Its songs play
+ * from YouTube.
+ */
+@Composable
+fun SpotifyPlaylistScreen(uri: String, previewTitle: String, previewArt: String?, contentPadding: PaddingValues) {
+    val app = LocalApp.current
+    val spotify = app.wave.spotify
+    val retry = remember { Retry() }
+    val load = rememberLoad(uri, retry, saved = { spotify.api.savedPage(uri) }) { spotify.api.page(uri) }
+    val page = (load as? Load.Ready)?.value
+    val tracks = remember(page) { mutableStateListOf<SpotifyTrack>().apply { page?.tracks?.let(::addAll) } }
+    var next by remember(page) { mutableStateOf(page?.nextOffset) }
+    var failed by remember(page) { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    // The rest loads straight away rather than on scroll, so sorting and the length cover every song.
+    LaunchedEffect(page, failed) {
+        // Only the fresh page: the saved one is about to be replaced.
+        if (failed || page == null || (load as? Load.Ready)?.refreshing == true) return@LaunchedEffect
+        while (true) {
+            val from = next ?: break
+            try {
+                val more = spotify.api.page(uri, from)
+                tracks += more.tracks
+                next = more.nextOffset
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed = true
+                break
+            }
         }
     }
+
+    val library by spotify.state.collectAsState()
+    val title = library.playlists.firstOrNull { it.uri == uri }?.name ?: page?.title ?: previewTitle
+    val art = page?.art ?: previewArt
+    val complete = page != null && next == null
+    val stats = page?.let {
+        val count = maxOf(it.total, tracks.size)
+        val seconds = if (complete) tracks.sumOf { t -> t.durationMs } / 1000 else 0
+        "$count ${if (count == 1) "song" else "songs"}" + if (seconds > 0) " • ${formatTotal(seconds.toInt())}" else ""
+    }
+    BindBar(title, listState, onMore = { app.showSpotifyMenu(uri, title, stats ?: "Spotify", art) })
+    val matched by spotify.matched.collectAsState()
+    val now = LocalNowPlaying.current
+
+    SongListPage(
+        listState = listState,
+        contentPadding = contentPadding,
+        title = title,
+        art = art,
+        subtitle = stats,
+        byline = page?.byline,
+        loading = page == null && load is Load.Loading,
+        refreshing = page != null && ((load as? Load.Ready)?.refreshing == true || (next != null && !failed)),
+        error = (load as? Load.Failed)?.message,
+        onRetry = retry::retry,
+        songs = if (page == null) null else tracks,
+        song = { it.asRow() },
+        key = { i, t -> t.uid ?: "$i-${t.id}" },
+        sortKey = "spotify:$uri",
+        newestFirst = uri == LIKED_URI,
+        // In the playlist's own order the queue can carry on past the songs loaded so far.
+        onPlay = { list, index, inOrder -> app.playSpotify(list, index, title, uri.takeIf { inOrder }, next.takeIf { inOrder }) },
+        onShuffle = { app.playSpotify(it.shuffled(), 0, title) },
+        onSongMore = { track ->
+            val uid = track.uid
+            val extras = if (page?.editable == true && uid != null) {
+                listOf(
+                    ExtraAction(Icons.Trash, "Remove from playlist", destructive = true) {
+                        app.spotifyTask("Couldn't remove it") {
+                            spotify.api.removeFromPlaylist(uri, listOf(uid))
+                            tracks.remove(track)
+                            // The songs after it have all moved up one.
+                            next = next?.let { (it - 1).coerceAtLeast(0) }
+                            app.toast("Removed from $title")
+                        }
+                    },
+                )
+            } else {
+                emptyList()
+            }
+            app.showSpotifyTrackMenu(track, extras)
+        },
+        radio = null,
+        more = when {
+            failed -> MoreSongs.Failed { failed = false }
+            next != null -> MoreSongs.Loading
+            else -> MoreSongs.Done
+        },
+        // Swipes queue the song's YouTube match, not the Spotify row itself.
+        onPlayNext = { app.spotifyPlayNext(it) },
+        onAddToQueue = { app.spotifyAddToQueue(it) },
+        isCurrent = { now.videoId != null && (matched[it.id] == now.videoId || now.videoId == it.uri) },
+    )
 }

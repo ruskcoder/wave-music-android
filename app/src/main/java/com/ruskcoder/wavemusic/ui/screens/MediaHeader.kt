@@ -23,6 +23,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.background
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -87,6 +90,8 @@ fun ImmersiveHeader(
     trailing: (@Composable () -> Unit)? = null,
     /** A small spinner after the subtitle: the saved copy shows while the fresh page loads. */
     refreshing: Boolean = false,
+    /** Who made it, on its own line between the title and the subtitle. */
+    byline: com.ruskcoder.wavemusic.data.innertube.Byline? = null,
 ) {
     val colors = LocalWaveColors.current
     BoxWithConstraints(modifier.fillMaxWidth()) {
@@ -167,6 +172,7 @@ fun ImmersiveHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (byline != null) BylineRow(byline, Modifier.padding(top = 8.dp))
             if (subtitle != null && subtitle.isNotEmpty()) {
                 val subtitleColor = when {
                     onSubtitleClick != null -> colors.accent
@@ -228,12 +234,46 @@ fun ImmersiveHeader(
     }
 }
 
-/**
- * The sort button beside a song list's title: opens a menu of what to sort by (date added, name,
- * artist) and which way round.
- */
+/** Who made a playlist: their pictures, overlapping, then their name. */
 @Composable
-fun SortButton(order: com.ruskcoder.wavemusic.data.SortOrder, onChange: (com.ruskcoder.wavemusic.data.SortOrder) -> Unit) {
+fun BylineRow(byline: com.ruskcoder.wavemusic.data.innertube.Byline, modifier: Modifier = Modifier) {
+    val colors = LocalWaveColors.current
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        // Overlapping pictures. Some come without a scheme ("//yt3…"), which can't load as they are.
+        val photos = byline.photos.take(3).map { url -> url?.let { if (it.startsWith("//")) "https:$it" else it } }
+        if (photos.isNotEmpty()) Box(Modifier.width(26.dp + 18.dp * (photos.size - 1))) {
+        photos.forEachIndexed { i, photo ->
+            Box(
+                Modifier
+                    .offset(x = 18.dp * i)
+                    .size(26.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(controlTint()),
+                contentAlignment = Alignment.Center,
+            ) {
+                // The person icon sits underneath, so it shows if the picture is missing or fails.
+                com.ruskcoder.wavemusic.ui.components.WaveIcon(Icons.User, size = 14.dp, tint = colors.contentDim)
+                if (photo != null) {
+                    coil.compose.AsyncImage(photo, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                }
+            }
+        }
+        }
+        if (photos.isNotEmpty()) Spacer(Modifier.width(8.dp))
+        Text(byline.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.content, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Puts a sort button in the page bar, left of the search button, while this page shows. */
+@Composable
+fun BarSort(order: com.ruskcoder.wavemusic.data.SortOrder, show: Boolean = true, onChange: (com.ruskcoder.wavemusic.data.SortOrder) -> Unit) {
+    val entry = LocalNavEntry.current ?: return
+    SideEffect { entry.sort = if (show) ({ SortButton(order, inBar = true, onChange = onChange) }) else null }
+    DisposableEffect(entry) { onDispose { entry.sort = null } }
+}
+
+@Composable
+fun SortButton(order: com.ruskcoder.wavemusic.data.SortOrder, inBar: Boolean = false, onChange: (com.ruskcoder.wavemusic.data.SortOrder) -> Unit) {
     val colors = LocalWaveColors.current
     val app = com.ruskcoder.wavemusic.ui.nav.LocalApp.current
     var bounds by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
@@ -267,7 +307,7 @@ fun SortButton(order: com.ruskcoder.wavemusic.data.SortOrder, onChange: (com.rus
         tint = colors.content,
         size = 44.dp,
         iconSize = 20.dp,
-        background = controlTint(),
+        background = if (inBar) Color.Transparent else controlTint(),
         modifier = Modifier.onGloballyPositioned { bounds = it.boundsInRoot() },
     )
 }

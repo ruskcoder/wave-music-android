@@ -1,6 +1,36 @@
 [
   {
     "version": "0.4.0",
+    "date": "2026-12-03",
+    "changes": {
+      "Spotify": [
+        "Link your Spotify account to see its playlists and Liked Songs; they play from YouTube",
+        "Search Spotify as well as YouTube Music, and add songs to playlists on either or on this phone",
+        "Likes go to Spotify too, waiting on your phone when you're offline",
+        "Spotify's made-for-you rows on Home, and creating or joining Blends"
+      ],
+      "Scrobbling": [
+        "Send what you listen to to ListenBrainz and Last.fm"
+      ],
+      "Library": [
+        "Spotify playlists open offline, like YouTube Music ones",
+        "Folders for your playlists, from the folder button by each section",
+        "Hold a playlist or folder and drag it to rearrange, or into an open folder; Spotify keeps the new order too",
+        "Playlists you saved from others say Remove from library instead of Delete"
+      ],
+      "Playlists": [
+        "Spotify and YouTube Music playlists share one page, with sort, radio and the total length",
+        "Who made a playlist shows above its song count, with their pictures, and every member of a Blend",
+        "Sort sits in the top bar, beside search"
+      ],
+      "Options": [
+        "YouTube Music and Spotify accounts each have their own page, with official logos",
+        "Choose whether each service's Liked songs shows in your library"
+      ]
+    }
+  },
+  {
+    "version": "0.4.0",
     "date": "2026-11-29",
     "changes": {
       "Lyrics": [

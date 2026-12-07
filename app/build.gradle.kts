@@ -108,10 +108,14 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.newpipe.extractor)
     implementation(libs.haze)
+    implementation(libs.reorderable)
     implementation(libs.haze.blur)
     implementation(libs.lucide.icons)
     implementation(libs.androidx.palette)
     implementation(libs.androidx.graphics.shapes)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.org.json)
 
     coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
 }

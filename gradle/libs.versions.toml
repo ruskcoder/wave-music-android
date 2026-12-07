@@ -48,6 +48,11 @@ androidx-graphics-shapes = { group = "androidx.graphics", name = "graphics-shape
 androidx-palette = { group = "androidx.palette", name = "palette-ktx", version.ref = "palette" }
 desugar-jdk-libs-nio = { group = "com.android.tools", name = "desugar_jdk_libs_nio", version.ref = "desugar" }
 
+junit = { group = "junit", name = "junit", version = "4.13.2" }
+org-json = { group = "org.json", name = "json", version = "20240303" }
+
+reorderable = { group = "sh.calvin.reorderable", name = "reorderable", version = "3.1.0" }
+
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

@@ -79,6 +79,7 @@ fun LikedSongsScreen(contentPadding: PaddingValues) {
     val songs = remember(likes.songs, sort) { sortSongs(likes.songs, sort, newestFirst = true) { it.song }.map { it.song } }
     val art = songs.firstOrNull()?.let { s -> s.thumbnailUrl?.let { Thumbs.square(it, 1080) } ?: s.artUrl() }
     val total = songs.sumOf { it.durationSec }
+    BarSort(sort, show = songs.size > 1) { sort = it }
 
     FrostedPage(art = art) {
         LazyColumn(
@@ -95,7 +96,6 @@ fun LikedSongsScreen(contentPadding: PaddingValues) {
                     showMetadata = false,
                     subtitleDim = true,
                     onTitleTop = { search.titleTop = it },
-                    trailing = if (songs.size > 1) ({ SortButton(sort) { sort = it } }) else null,
                 )
             }
             item(key = "actions") {
@@ -292,7 +292,7 @@ fun LazyListScope.downloadsTab(view: DownloadsView, app: AppController) {
                 )
                 if (view.freeBytes > 0) Text("${formatBytes(view.freeBytes)} free on this phone", fontSize = 13.sp, color = colors.contentDim)
             }
-            if (view.done.size > 1) SortButton(view.sort, view.onSort)
+            if (view.done.size > 1) SortButton(view.sort, onChange = view.onSort)
         }
     }
     if (view.done.isNotEmpty()) {

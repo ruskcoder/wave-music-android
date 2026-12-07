@@ -410,6 +410,45 @@ class YouTubeMusic(
         post("browse/edit_playlist", JSONObject().put("playlistId", playlistId.removePrefix("VL")).put("actions", JSONArray().put(action)))
     }
 
+    /** [privacy] is PUBLIC, UNLISTED or PRIVATE. */
+    suspend fun setPrivacy(playlistId: String, privacy: String) {
+        val action = JSONObject().put("action", "ACTION_SET_PLAYLIST_PRIVACY").put("playlistPrivacy", privacy)
+        post("browse/edit_playlist", JSONObject().put("playlistId", playlistId.removePrefix("VL")).put("actions", JSONArray().put(action)))
+    }
+
+    /**
+     * The link that lets people add songs to the user's playlist, turning collaboration on first
+     * if it's off (as the Collaborate panel's switch does).
+     */
+    suspend fun inviteLink(playlistId: String): String? {
+        val id = playlistId.removePrefix("VL")
+        // The panel's params: field 138 holding field 1, the playlist ID.
+        val inner = byteArrayOf(0x0a) + varint(id.length) + id.toByteArray()
+        val params = android.util.Base64.encodeToString(
+            byteArrayOf(0xd2.toByte(), 0x08) + varint(inner.size) + inner,
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING,
+        )
+        suspend fun panel() = findFirst(post("get_panel", JSONObject().put("panelId", "PAplaylist_collaborate").put("params", params)), "playlistCollaborationViewModel")
+        fun link(vm: JSONObject?) = vm.o("copyLinkButton", "buttonViewModel", "onTap", "innertubeCommand", "copyLinkCommand").str("shortUrl")
+        fun on(vm: JSONObject?, setting: String) = vm.o(setting, "switchListItemViewModel")?.optBoolean("switchedOnByDefault") == true
+        val vm = panel()
+        if (link(vm) != null && on(vm, "collaboratePlaylistCollaborationSetting") && on(vm, "allowNewCollaboratorsPlaylistCollaborationSetting")) return link(vm)
+        val create = JSONObject().put("action", "ACTION_CREATE_COLLABORATION_INVITE_LINK")
+        post("browse/edit_playlist", JSONObject().put("playlistId", id).put("actions", JSONArray().put(create)))
+        return link(panel())
+    }
+
+    private fun varint(n: Int): ByteArray {
+        val out = ArrayList<Byte>()
+        var v = n
+        while (v >= 0x80) {
+            out += ((v and 0x7f) or 0x80).toByte()
+            v = v ushr 7
+        }
+        out += v.toByte()
+        return out.toByteArray()
+    }
+
     suspend fun deletePlaylist(playlistId: String) {
         post("playlist/delete", JSONObject().put("playlistId", playlistId.removePrefix("VL")))
     }

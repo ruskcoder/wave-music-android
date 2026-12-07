@@ -106,9 +106,16 @@ internal fun Group(title: String? = null, content: @Composable ColumnScope.() ->
                 modifier = Modifier.padding(start = 32.dp, end = 32.dp, bottom = 10.dp),
             )
         }
-        GlassPanel(content = content)
+        GlassPanel(shape = androidx.compose.foundation.shape.RoundedCornerShape(SettingsCorner), content = content)
     }
 }
+
+/**
+ * A settings card's corner radius. A row is 72dp tall with a 44dp icon, so the icon's centre sits
+ * 36dp in from the top; the row puts it 36dp in from the side too, making it the centre of the
+ * card's rounded corner.
+ */
+private val SettingsCorner = 36.dp
 
 @Composable
 internal fun SettingsRow(
@@ -119,6 +126,8 @@ internal fun SettingsRow(
     chevron: Boolean = false,
     destructive: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
+    /** A service's own logo, drawn in its colours in place of [icon]. */
+    brand: Int? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = LocalWaveColors.current
@@ -128,17 +137,20 @@ internal fun SettingsRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 72.dp)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(start = if (icon != null || brand != null) SettingsCorner - 22.dp else 20.dp, end = 20.dp, top = 14.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        if (icon != null) {
+        if (brand != null) {
+            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(brand), null, Modifier.size(44.dp))
+        } else if (icon != null) {
             Box(Modifier.size(44.dp).clip(CircleShape).background(controlTint()), contentAlignment = Alignment.Center) {
                 WaveIcon(icon, size = 22.dp, tint = color)
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = color)
+            // Tight lines, so a title on two lines still fits the row's usual height.
+            Text(title, fontSize = 18.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, color = color)
             if (description != null) Text(description, fontSize = 14.sp, lineHeight = 18.sp, color = colors.contentDim)
         }
         trailing?.invoke()
@@ -230,7 +242,8 @@ fun SettingsHomeScreen(contentPadding: PaddingValues) {
             }
         }
         Group("Account") {
-            SettingsRow("Google account", Icons.Cloud, chevron = true) { app.open(Route.Accounts) }
+            SettingsRow("YouTube Music", brand = com.ruskcoder.wavemusic.R.drawable.ytm_logo, chevron = true) { app.open(Route.Accounts) }
+            SettingsRow("Spotify", brand = com.ruskcoder.wavemusic.R.drawable.spotify_logo, chevron = true) { app.open(Route.Spotify) }
         }
         Group("Listening") {
             SettingsRow("Playback", Icons.AudioLines, chevron = true) { app.open(Route.Playback) }
@@ -241,7 +254,8 @@ fun SettingsHomeScreen(contentPadding: PaddingValues) {
             SettingsRow("Appearance", Icons.Palette, chevron = true) { app.open(Route.Appearance) }
         }
         Group("Integrations") {
-            SettingsRow("Discord", Icons.Gamepad, chevron = true) { app.open(Route.Discord) }
+            SettingsRow("Scrobbling", Icons.TrendingUp, chevron = true) { app.open(Route.Scrobbling) }
+            SettingsRow("Discord", brand = com.ruskcoder.wavemusic.R.drawable.discord_logo, chevron = true) { app.open(Route.Discord) }
         }
         Group("Your data") {
             SettingsRow("Backup and restore", Icons.DatabaseBackup, chevron = true) { app.open(Route.Backup) }
@@ -305,11 +319,48 @@ fun AppearanceScreen(contentPadding: PaddingValues) {
                 settings.showExplore,
                 icon = Icons.TrendingUp,
             ) { on -> app.player.updateSettings { it.copy(showExplore = on) } }
-            ToggleRow(
-                "Liked songs",
-                settings.showLikedSongs,
-                icon = Icons.Heart,
-            ) { on -> app.player.updateSettings { it.copy(showLikedSongs = on) } }
+        }
+        Group("Playlists page") {
+            // Grid or list, then how big.
+            ChoiceButtons(
+                listOf(Choice("Grid", Icons.LayoutGrid), Choice("List", Icons.LayoutList)),
+                selected = if (settings.playlistGrid) 0 else 1,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp),
+            ) { i -> app.player.updateSettings { it.copy(playlistGrid = i == 0) } }
+            ChoiceButtons(
+                listOf(Choice("Compact"), Choice("Large")),
+                selected = if (settings.playlistLarge) 1 else 0,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp),
+            ) { i -> app.player.updateSettings { it.copy(playlistLarge = i == 1) } }
+        }
+    }
+}
+
+private class Choice(val label: String, val icon: Int? = null)
+
+/** Buttons side by side, one of them picked. */
+@Composable
+private fun ChoiceButtons(choices: List<Choice>, selected: Int, modifier: Modifier = Modifier, onPick: (Int) -> Unit) {
+    val colors = LocalWaveColors.current
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        choices.forEachIndexed { i, c ->
+            val on = i == selected
+            Row(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (on) colors.accent else controlTint())
+                    .clickable { onPick(i) }
+                    .padding(vertical = 14.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (c.icon != null) {
+                    WaveIcon(c.icon, size = 20.dp, tint = if (on) colors.onAccent else colors.content)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(c.label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = if (on) colors.onAccent else colors.content)
+            }
         }
     }
 }
@@ -427,13 +478,12 @@ fun AccountsScreen(contentPadding: PaddingValues) {
     val library by app.library.state.collectAsState()
     val scope = rememberCoroutineScope()
     val signedIn = wave.account.signedIn
-    SettingsPage("Accounts", contentPadding) {
+    val settings by app.player.settings.collectAsStateWithLifecycle()
+    SettingsPage("YouTube Music", contentPadding) {
         if (!signedIn) {
             Group {
                 Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.size(64.dp).clip(CircleShape).background(controlTint()), contentAlignment = Alignment.Center) {
-                        WaveIcon(Icons.Cloud, size = 30.dp, tint = colors.content)
-                    }
+                    androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(com.ruskcoder.wavemusic.R.drawable.google_logo), null, Modifier.size(64.dp))
                     Spacer(Modifier.height(14.dp))
                     Text("Link your Google account", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = colors.content)
                     Spacer(Modifier.height(6.dp))
@@ -466,7 +516,9 @@ fun AccountsScreen(contentPadding: PaddingValues) {
                 }
             }
             Group("YouTube Music") {
-                val settings by app.player.settings.collectAsStateWithLifecycle()
+                ToggleRow("Liked songs auto playlist", settings.showLikedSongs, icon = Icons.Heart) { on ->
+                    app.player.updateSettings { it.copy(showLikedSongs = on) }
+                }
                 ToggleRow("Sync watch history", settings.syncHistory, icon = Icons.History) { on ->
                     app.player.updateSettings { it.copy(syncHistory = on) }
                 }

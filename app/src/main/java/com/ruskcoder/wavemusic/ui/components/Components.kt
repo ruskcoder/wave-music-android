@@ -75,11 +75,16 @@ object Icons {
     val Trash = LucideR.drawable.lucide_ic_trash_2
     val Download = LucideR.drawable.lucide_ic_download
     val List = LucideR.drawable.lucide_ic_list
+    val LayoutGrid = LucideR.drawable.lucide_ic_layout_grid
+    val LayoutList = LucideR.drawable.lucide_ic_layout_list
     val Radio = LucideR.drawable.lucide_ic_radio
     val Pencil = LucideR.drawable.lucide_ic_pencil
     val Lock = LucideR.drawable.lucide_ic_lock
     val Palette = LucideR.drawable.lucide_ic_palette
     val Plus = LucideR.drawable.lucide_ic_plus
+    val Folder = LucideR.drawable.lucide_ic_folder
+    val FolderOpen = LucideR.drawable.lucide_ic_folder_open
+    val FolderPlus = LucideR.drawable.lucide_ic_folder_plus
     val ListPlus = LucideR.drawable.lucide_ic_list_plus
     val ListEnd = LucideR.drawable.lucide_ic_list_end
     val ListStart = LucideR.drawable.lucide_ic_list_start

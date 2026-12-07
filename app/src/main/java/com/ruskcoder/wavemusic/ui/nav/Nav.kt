@@ -24,6 +24,8 @@ import com.ruskcoder.wavemusic.data.innertube.PlaylistItem
 import com.ruskcoder.wavemusic.data.innertube.YouTubeMusic
 import com.ruskcoder.wavemusic.ui.PlayerViewModel
 import com.ruskcoder.wavemusic.ui.menus.MenuState
+import com.ruskcoder.wavemusic.ui.spotify.isSpotify
+import com.ruskcoder.wavemusic.ui.spotify.mirrorLike
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -66,15 +68,20 @@ sealed interface Route {
     data object Login : Route
     data object Discord : Route
     data object DiscordLogin : Route
+    /** A Spotify playlist, album or Liked Songs. */
+    data class SpotifyPlaylist(val uri: String, val title: String, val art: String?) : Route
+    data object Spotify : Route
+    data object SpotifyLogin : Route
+    data object Scrobbling : Route
 
     /** Settings and login pages cover the tab bar. */
-    val fullScreen: Boolean get() = this is Settings || this is WhatsNew || this is WhatsNewEntry || this is Lyrics || this is Backup || this is Appearance || this is PlayerAppearance || this is MiniPlayerAppearance || this is Playback || this is Accounts || this is Developer || this is Login || this is Discord || this is DiscordLogin
+    val fullScreen: Boolean get() = this is Settings || this is WhatsNew || this is WhatsNewEntry || this is Lyrics || this is Backup || this is Appearance || this is PlayerAppearance || this is MiniPlayerAppearance || this is Playback || this is Accounts || this is Developer || this is Login || this is Discord || this is DiscordLogin || this is Spotify || this is SpotifyLogin || this is Scrobbling
 
     /** Pages with their own player preview: the real player is hidden while they're open. */
     val hidesPlayer: Boolean get() = this is PlayerAppearance || this is MiniPlayerAppearance
 
     /** Sign-in pages built on a WebView, which breaks when recorded into a haze layer. */
-    val isWebView: Boolean get() = this is Login || this is DiscordLogin
+    val isWebView: Boolean get() = this is Login || this is DiscordLogin || this is SpotifyLogin
 }
 
 /**
@@ -102,6 +109,8 @@ class NavEntry(val id: Int, val route: Route) {
     var onMore: (() -> Unit)? by mutableStateOf(null)
     /** Extra icon buttons the page puts in its bar, before the search and more buttons. */
     var actions: (@Composable () -> Unit)? by mutableStateOf(null)
+    /** The page's sort button, drawn left of the search button. */
+    var sort: (@Composable () -> Unit)? by mutableStateOf(null)
     /** The page lists songs the bar can filter: shows a search button. */
     var searchable by mutableStateOf(false)
     /** What's typed in the bar's search field; null while the bar shows the title. */
@@ -155,7 +164,8 @@ class AppController(
         navigator.push(route)
     }
 
-    fun openAlbum(id: String, preview: AlbumItem? = null) = open(Route.Album(id, preview))
+    fun openAlbum(id: String, preview: AlbumItem? = null) =
+        open(if (isSpotify(id)) Route.SpotifyPlaylist(id, preview?.title.orEmpty(), preview?.thumbnail) else Route.Album(id, preview))
     fun openArtist(id: String, preview: ArtistItem? = null) = open(Route.Artist(id, preview))
     /** Opens an artist known only by name: the best artist match from a search. */
     fun openArtistByName(name: String) {
@@ -167,7 +177,8 @@ class AppController(
         }
     }
 
-    fun openPlaylist(item: PlaylistItem) = open(Route.OnlinePlaylist(item.id, preview = item))
+    fun openPlaylist(item: PlaylistItem) =
+        open(if (isSpotify(item.id)) Route.SpotifyPlaylist(item.id, item.title, item.thumbnail) else Route.OnlinePlaylist(item.id, preview = item))
 
     fun play(songs: List<Song>, index: Int, name: String) = player.playQueue(songs, index, name)
     fun shuffle(songs: List<Song>, name: String) {
@@ -184,10 +195,20 @@ class AppController(
         toast(if (songs.size == 1) "Added to queue" else "Added ${songs.size} songs to queue")
     }
 
-    /** Likes or unlikes [song] (mirrored to YouTube Music when signed in). */
+    /** Likes or unlikes [song] (mirrored to YouTube Music and Spotify when signed in). */
     fun toggleLike(song: Song) {
         val liked = wave.likes.toggle(song)
         if (liked && wave.settings.state.value.downloadOnLike) wave.downloads.download(listOf(song))
+        mirrorLike(song, liked, null)
+    }
+
+    /** Likes [song], which is the Spotify track [track]. */
+    fun like(song: Song, track: String) {
+        if (song.videoId !in wave.likes.state.value.ids) {
+            wave.likes.toggle(song)
+            if (wave.settings.state.value.downloadOnLike) wave.downloads.download(listOf(song))
+        }
+        mirrorLike(song, true, track)
     }
 
     val wave: com.ruskcoder.wavemusic.WaveApp get() = player.getApplication()

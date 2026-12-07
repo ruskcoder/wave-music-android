@@ -84,6 +84,9 @@ class WaveApp : Application(), coil.ImageLoaderFactory {
     val backup: com.ruskcoder.wavemusic.data.BackupManager by lazy { com.ruskcoder.wavemusic.data.BackupManager(this) }
     val loudness: com.ruskcoder.wavemusic.data.LoudnessStore by lazy { com.ruskcoder.wavemusic.data.LoudnessStore(this, ytm) }
 
+    val spotify: com.ruskcoder.wavemusic.data.spotify.SpotifyStore by lazy { com.ruskcoder.wavemusic.data.spotify.SpotifyStore(this) }
+    val scrobbler: com.ruskcoder.wavemusic.data.scrobble.Scrobbler by lazy { com.ruskcoder.wavemusic.data.scrobble.Scrobbler(this, okHttp, appScope) }
+
     /**
      * The one player for the whole process. It lives here rather than in the activity so Android
      * Auto, the home-screen widget and the media notification keep working with no activity open.
