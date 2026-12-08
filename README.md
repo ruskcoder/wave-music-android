@@ -2,6 +2,26 @@
 
 A YouTube Music/Spotify client for Android, built around blur and a cinematic look to redefine how music feels.
 
+[![Latest release](https://img.shields.io/github/v/release/ruskcoder/wave-music-android?style=for-the-badge&label=Download&color=7c4dff)](https://github.com/ruskcoder/wave-music-android/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/ruskcoder/wave-music-android/total?style=for-the-badge&color=444)](https://github.com/ruskcoder/wave-music-android/releases)
+[![Stars](https://img.shields.io/github/stars/ruskcoder/wave-music-android?style=for-the-badge&color=444)](https://github.com/ruskcoder/wave-music-android/stargazers)
+[![License](https://img.shields.io/github/license/ruskcoder/wave-music-android?style=for-the-badge&color=444)](LICENSE)
+
+## Download
+
+- **[Get the latest APK](https://github.com/ruskcoder/wave-music-android/releases/latest)** from GitHub Releases
+- **[Add to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/ruskcoder/wave-music-android)** to get updates automatically
+
+Wave needs Android 8.0 or newer and a 64-bit ARM phone (almost every phone from the last several years).
+
+## Why Wave?
+
+- **Built for looks.** Real backdrop blur, artwork-driven backgrounds and hand-tuned motion, designed in Figma first.
+- **No clutter.** No info cards, stray toggles or badges crowding the screen. Options live in settings, where you can search them.
+- **YouTube Music and Spotify together.** Bring your Spotify library and playlists over, matched to YouTube Music songs.
+- **Fast starts.** Stream caching, short start buffers and fallbacks so songs begin quickly, even on slow connections.
+- **Free and open source.** No ads, no tracking, GPL-3.0.
+
 ## A Personal Anecdote
 Modern apps like Spotify or YouTube Music play music well but seem to all have crappy UI interfaces! 
 
@@ -48,6 +68,11 @@ More screenshots are in [screenshots/](screenshots).
 - YouTube Music search, home, artists, albums, playlists, Moods & genres and Charts
 - Likes that sync with YouTube Music when signed in, plus play history
 - Downloads for offline listening, with sorting for playlists
+- Playlist folders
+
+**Spotify**
+- Sign in to bring in your Spotify library and playlists
+- Songs are matched to YouTube Music so they play in Wave
 
 **Lyrics**
 - Synced lyrics from LRCLIB, KuGou, YouTube Music and BetterLyrics (word by word), in the order
@@ -55,10 +80,12 @@ More screenshots are in [screenshots/](screenshots).
 - Edit words and timing, refetch, romanize other scripts, shift the offset, and search every
   provider yourself
 - Lyrics are saved on the phone so they show offline
+- Automatic offset fixing that listens to the song on the phone
 
 **Around the phone**
 - Notification controls, Android Auto and a home-screen widget
 - Discord status
+- Scrobbling to Last.fm and ListenBrainz
 - Backup and restore of settings, playlists, sign-ins and downloads
 - A What's new page for each release
 
@@ -67,5 +94,14 @@ More screenshots are in [screenshots/](screenshots).
 Wave gives thanks to two open-source YouTube Music clients:
 
 - [InnerTune](https://github.com/z-huang/InnerTune) by z-huang
-- [ArchiveTune](https://github.com/koiverse/ArchiveTune)
+- [ArchiveTune](https://github.com/rukamori/ArchiveTune)
 
+## Contributing
+
+Bug reports and feature requests are welcome in [Issues](https://github.com/ruskcoder/wave-music-android/issues). If you like Wave, a star helps other people find it.
+
+## License
+
+Wave is free software under the [GNU General Public License v3.0](LICENSE).
+
+Wave is not affiliated with YouTube, Google or Spotify.
