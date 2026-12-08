@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -43,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -184,14 +186,26 @@ fun SongRow(
     onSwipeRemove: (() -> Unit)? = null,
     /** After the menu button, moving with the row: the queue's drag handle. */
     trailing: (@Composable () -> Unit)? = null,
+    /** In multi-select: whether this row is picked (a check over its art). Null outside it. */
+    selected: Boolean? = null,
+    /** Holding the row; null opens its menu. */
+    onLongClick: (() -> Unit)? = null,
+    /** The row's menu button; hidden in the queue's multi-select, where the drag handle takes its place. */
+    showMore: Boolean = true,
 ) {
     val colors = LocalWaveColors.current
     val now = LocalNowPlaying.current
     val isCurrent = current ?: (now.videoId == song.videoId)
+    val content: @Composable (Modifier) -> Unit = { m ->
+        SongRowContent(song, onClick, onMore, m, index, subtitle, isCurrent, now, highlight = true, trailing = trailing, selected = selected, onLongClick = onLongClick, showMore = showMore)
+    }
     if (!swipeActions) {
-        SongRowContent(song, onClick, onMore, modifier.padding(horizontal = RowOuterInset), index, subtitle, isCurrent, now, highlight = true, trailing = trailing)
+        content(modifier.padding(horizontal = RowOuterInset))
         return
     }
+    // Picking songs, a sideways swipe does nothing. The row keeps its shape either way, so its
+    // animations carry on into multi-select instead of starting over.
+    val swipes = selected == null
     val app = com.ruskcoder.wavemusic.ui.nav.LocalApp.current
     // The current song's highlight is part of the row, so it moves with the row when swiped.
     if (onSwipeRemove != null) {
@@ -203,18 +217,16 @@ fun SongRow(
             rightAction = SwipeRemove,
             dismiss = true,
             actionColor = RemoveColor,
-        ) { rowModifier ->
-            SongRowContent(song, onClick, onMore, rowModifier, index, subtitle, isCurrent, now, highlight = true, trailing = trailing)
-        }
+            enabled = swipes,
+        ) { rowModifier -> content(rowModifier) }
         return
     }
     SwipeActions(
         modifier = modifier.padding(horizontal = RowOuterInset),
         onSwipeLeft = { onPlayNext?.invoke() ?: app.playNext(listOf(song)) },
         onSwipeRight = { onAddToQueue?.invoke() ?: app.addToQueue(listOf(song)) },
-    ) { rowModifier ->
-        SongRowContent(song, onClick, onMore, rowModifier, index, subtitle, isCurrent, now, highlight = true, trailing = trailing)
-    }
+        enabled = swipes,
+    ) { rowModifier -> content(rowModifier) }
 }
 
 /** The playing song's dominant artwork colour (null with nothing playing), for swipe actions. */
@@ -243,6 +255,8 @@ private fun SwipeActions(
     dismiss: Boolean = false,
     /** The strip's colour; null picks it from the background. */
     actionColor: Color? = null,
+    /** Off, the row doesn't swipe (multi-select). */
+    enabled: Boolean = true,
     content: @Composable (Modifier) -> Unit,
 ) {
     val colors = LocalWaveColors.current
@@ -279,7 +293,8 @@ private fun SwipeActions(
             .background(highlight, RoundedCornerShape(RowRadius))
             .onSizeChanged { width = it.width }
             .onGloballyPositioned { coords = it }
-            .pointerInput(threshold) {
+            .pointerInput(threshold, enabled) {
+                if (!enabled) return@pointerInput
                 var wasArmed = false
                 detectHorizontalDragGestures(
                     onDragStart = {
@@ -378,6 +393,9 @@ private fun SongRowContent(
     now: NowPlaying,
     highlight: Boolean,
     trailing: (@Composable () -> Unit)? = null,
+    selected: Boolean? = null,
+    onLongClick: (() -> Unit)? = null,
+    showMore: Boolean = true,
 ) {
     val colors = LocalWaveColors.current
     val settings by com.ruskcoder.wavemusic.ui.nav.LocalApp.current.player.settings.collectAsState()
@@ -392,6 +410,12 @@ private fun SongRowContent(
         androidx.compose.animation.core.tween(320),
         label = "currentRow",
     )
+    // Multi-select fading in: the checkbox over the art, as the playing marks fade out.
+    val picking by androidx.compose.animation.core.animateFloatAsState(
+        if (selected != null) 1f else 0f,
+        androidx.compose.animation.core.tween(260),
+        label = "picking",
+    )
     Row(
         modifier
             .fillMaxWidth()
@@ -400,14 +424,14 @@ private fun SongRowContent(
                 if (highlight) Modifier.drawBehind { if (current > 0f) drawRect(colors.accent.copy(alpha = 0.12f * current)) }
                 else Modifier,
             )
-            .combinedClickable(onClick = onClick, onLongClick = onMore)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick ?: onMore)
             // 13dp outside + 7dp inside: art starts at 20dp, in line with headers and buttons,
             // with the highlight the same 7dp from the art on the left as above and below.
             .padding(start = RowInset, top = RowInset, bottom = RowInset),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (index != null) {
-            androidx.compose.animation.Crossfade(targetState = isCurrent, animationSpec = androidx.compose.animation.core.tween(320), label = "currentIndex") { cur ->
+            androidx.compose.animation.Crossfade(targetState = isCurrent && selected == null, animationSpec = androidx.compose.animation.core.tween(320), label = "currentIndex") { cur ->
             Box(Modifier.size(width = 36.dp, height = 48.dp), contentAlignment = Alignment.Center) {
                 if (cur) {
                     if (now.loading) {
@@ -425,11 +449,12 @@ private fun SongRowContent(
         } else {
             Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
                 Artwork(song.rowArtUrl(), Modifier.fillMaxSize(), RoundedCornerShape(10.dp))
-                if (current > 0f) {
+                // Picking songs, the checkbox takes the playing marks' place: one fades into the other.
+                if (current > 0f && picking < 1f) {
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .graphicsLayer { alpha = current }
+                            .graphicsLayer { alpha = current * (1f - picking) }
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color.Black.copy(alpha = 0.5f)),
                         contentAlignment = Alignment.Center,
@@ -444,6 +469,7 @@ private fun SongRowContent(
                         }
                     }
                 }
+                SelectionMark(selected, picking)
             }
         }
         Spacer(Modifier.width(14.dp))
@@ -484,8 +510,33 @@ private fun SongRowContent(
                 )
             }
         }
-        IconCircle(Icons.More, onClick = onMore, tint = colors.contentDim)
+        if (showMore) IconCircle(Icons.More, onClick = onMore, tint = colors.contentDim)
         trailing?.invoke()
+    }
+}
+
+/**
+ * Over a row's art in multi-select: a checkbox, the art dimmed under it, more so once picked.
+ */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.SelectionMark(selected: Boolean?, picking: Float) {
+    val picked by androidx.compose.animation.core.animateFloatAsState(if (selected == true) 1f else 0f, label = "picked")
+    if (picking <= 0f) return
+    Box(
+        Modifier
+            .matchParentSize()
+            .clip(RoundedCornerShape(10.dp))
+            // Every cover dims in multi-select, a little more once picked.
+            .background(Color.Black.copy(alpha = 0.4f * picking + 0.2f * picked)),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Not clickable itself: the row's tap picks it.
+        androidx.compose.material3.Checkbox(
+            checked = selected == true,
+            onCheckedChange = null,
+            colors = selectionCheckboxColors(uncheckedColor = LocalWaveColors.current.accent),
+            modifier = Modifier.graphicsLayer { alpha = picking },
+        )
     }
 }
 

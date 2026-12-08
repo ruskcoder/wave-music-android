@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -206,7 +207,39 @@ fun SettingsHomeScreen(contentPadding: PaddingValues) {
         }
     }
     androidx.compose.runtime.DisposableEffect(entry) { onDispose { entry?.actions = null } }
+    // The search button in the bar opens a field there; the page then lists what matches.
+    val query = com.ruskcoder.wavemusic.ui.screens.rememberPageSearch()
+    androidx.compose.runtime.SideEffect { entry?.searchHint = "Search settings" }
+    val searching = entry?.query != null
     SettingsPage("Options", contentPadding) {
+        androidx.compose.animation.AnimatedContent(
+            targetState = searching,
+            transitionSpec = {
+                (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220, delayMillis = 60)) togetherWith
+                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)))
+                    .using(androidx.compose.animation.SizeTransform(clip = false))
+            },
+            label = "settingsSearch",
+        ) { open ->
+            if (open) {
+                Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    // A result opens its page; the search stays, so back comes back to it.
+                    SettingsSearchResults(query) { e -> app.open(e.route) }
+                }
+            } else {
+                Column(Modifier.fillMaxWidth()) { SettingsHomeContent(app, a, colors) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsHomeContent(
+    app: com.ruskcoder.wavemusic.ui.nav.AppController,
+    a: com.ruskcoder.wavemusic.data.innertube.AccountInfo?,
+    colors: com.ruskcoder.wavemusic.ui.theme.WaveColors,
+) {
+    run {
         // Profile: a big centred avatar and name, as in BlueSync.
         Column(
             Modifier
@@ -426,19 +459,19 @@ fun RecommendedScreen(contentPadding: PaddingValues) {
 
 // ---- Playback ------------------------------------------------------------------------------------
 
-private class SpeedOption(
+internal class SpeedOption(
     val title: String,
     val detail: String,
     val isOn: (SpeedSettings) -> Boolean,
     val set: (SpeedSettings, Boolean) -> SpeedSettings,
 )
 
-private val qualityOptions = listOf(
+internal val qualityOptions = listOf(
     SpeedOption("Low-data audio", "~50 kbps Opus instead of ~160 kbps. About a third of the data.", { it.lowData }, { s, v -> s.copy(lowData = v) }),
     SpeedOption("Small artwork", "Smaller artwork everywhere, including the player.", { it.smallThumbnails }, { s, v -> s.copy(smallThumbnails = v) }),
 )
 
-private val speedOptions = listOf(
+internal val speedOptions = listOf(
     SpeedOption("Cache stream URLs", "Reuse a resolved URL until it expires and skip extraction on replays.", { it.cacheUrls }, { s, v -> s.copy(cacheUrls = v) }),
     SpeedOption("Fast start buffer", "Start after 250 ms of audio instead of 2.5 s.", { it.fastStart }, { s, v -> s.copy(fastStart = v) }),
     SpeedOption("Chunked range requests", "Download in 512 KB ranges to avoid throttling.", { it.chunkedRanges }, { s, v -> s.copy(chunkedRanges = v) }),

@@ -1006,6 +1006,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         publishQueue()
     }
 
+    /** Removes the songs at [indices], all but the one playing. */
+    fun removeManyFromQueue(indices: Set<Int>) {
+        val drop = indices.filter { it in queueSongs.indices && it != queueIndex }.toSet()
+        if (drop.isEmpty()) return
+        queueSongs = queueSongs.filterIndexed { i, _ -> i !in drop }
+        queueIndex -= drop.count { it < queueIndex }
+        publishQueue()
+    }
+
     fun moveInQueue(from: Int, to: Int) {
         if (from !in queueSongs.indices || to !in queueSongs.indices || from == to) return
         val list = queueSongs.toMutableList()

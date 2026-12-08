@@ -184,6 +184,27 @@ fun OnlinePlaylistScreen(
             }
             app.showSongMenu(song, extras)
         },
+        selectionExtras = { picked ->
+            val removable = picked.filter { it.setVideoId != null }
+            if (page?.editable != true || removable.isEmpty()) emptyList()
+            else listOf(
+                ExtraAction(Icons.Trash, "Remove from playlist", destructive = true) {
+                    app.scope.launch {
+                        var failed = 0
+                        removable.forEach { song ->
+                            val setId = song.setVideoId ?: return@forEach
+                            runCatching { app.ytm.removeFromPlaylist(id, song.videoId, setId) }
+                                .onSuccess {
+                                    songs.remove(song)
+                                    PlaylistPageCache.removed(id, song.videoId, setId)
+                                }
+                                .onFailure { failed++ }
+                        }
+                        app.toast(if (failed == 0) "Removed ${removable.size} from $title" else "Couldn't remove $failed of them")
+                    }
+                },
+            )
+        },
         radio = PageRadio(enabled = !loading, busy = radioBusy) { app.player.playWatch(null, "RDAMPL$id", null, radioName) },
         more = if (continuation != null) MoreSongs.Loading else MoreSongs.Done,
     )

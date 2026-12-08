@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyColumn
+import com.ruskcoder.wavemusic.ui.components.dragSelect
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -27,6 +28,7 @@ import com.ruskcoder.wavemusic.ui.components.Icons
 import com.ruskcoder.wavemusic.ui.components.LoadingState
 import com.ruskcoder.wavemusic.ui.components.SkeletonList
 import com.ruskcoder.wavemusic.ui.components.SongRow
+import com.ruskcoder.wavemusic.ui.menus.showSongsMenu
 
 /** How the songs past the first page are coming along. */
 sealed interface MoreSongs {
@@ -76,6 +78,8 @@ fun <T> SongListPage(
     /** The swipes, for songs that aren't YouTube songs as they are; null queues [song] itself. */
     onPlayNext: ((T) -> Unit)? = null,
     onAddToQueue: ((T) -> Unit)? = null,
+    /** Extra actions for songs picked in multi-select, e.g. removing them from the playlist. */
+    selectionExtras: ((List<T>) -> List<com.ruskcoder.wavemusic.ui.menus.ExtraAction>)? = null,
 ) {
     val query = rememberPageSearch()
     val search = rememberPageSearchScroll(listState)
@@ -86,11 +90,21 @@ fun <T> SongListPage(
     val sorted by remember(all, sort) { derivedStateOf { sortSongs(all.withIndex().toList(), sort, newestFirst) { song(it.value) } } }
     val sortedItems by remember(all, sort) { derivedStateOf { sorted.map { it.value } } }
     BarSort(sort, show = all.size > 1) { sort = it }
+    // Hold a song to pick several.
+    val app = com.ruskcoder.wavemusic.ui.nav.LocalApp.current
+    val selection = com.ruskcoder.wavemusic.ui.components.rememberSelection()
+    val shown by remember(sorted, query) { derivedStateOf { sorted.filter { song(it.value).matchesQuery(query) } } }
+    val shownKeys = remember(shown) { shown.map { key(it.index, it.value) } }
+    BindSelectionBar(selection, shownKeys) {
+        val picked = shown.filter { key(it.index, it.value) in selection }.map { it.value }
+        app.showSongsMenu(picked.map(song), selectionExtras?.invoke(picked).orEmpty(), onDone = selection::exit)
+    }
 
     FrostedPage(art = art) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().pageSearchScroll(search),
+            modifier = Modifier.fillMaxSize().pageSearchScroll(search)
+                .then(Modifier.dragSelect(listState, selection, shownKeys)),
             contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
         ) {
             item(key = "header") {
@@ -122,13 +136,18 @@ fun <T> SongListPage(
                 songs == null -> item(key = "loading") { SkeletonList() }
                 else -> {
                     if (all.isEmpty()) item(key = "empty") { EmptyState("This playlist is empty") }
-                    val shown = sorted.filter { song(it.value).matchesQuery(query) }
                     if (all.isNotEmpty() && shown.isEmpty()) item(key = "nomatch") { EmptyState(modifier = Modifier.animateItem(), title = "No songs match \"$query\"") }
                     items(shown, key = { key(it.index, it.value) }) { entry ->
+                        val rowKey = key(entry.index, entry.value)
                         SongRow(
                             remember(entry.value) { song(entry.value) },
                             modifier = Modifier.animateItem(),
-                            onClick = { onPlay(sortedItems, sorted.indexOf(entry).coerceAtLeast(0), sort == default) },
+                            selected = if (selection.active) rowKey in selection else null,
+                            onLongClick = { selection.hold(rowKey) },
+                            onClick = {
+                                if (selection.active) selection.toggle(rowKey)
+                                else onPlay(sortedItems, sorted.indexOf(entry).coerceAtLeast(0), sort == default)
+                            },
                             onMore = { onSongMore(entry.value) },
                             swipeActions = swipeActions,
                             current = isCurrent?.invoke(entry.value),

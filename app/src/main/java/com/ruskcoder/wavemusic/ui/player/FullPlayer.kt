@@ -470,13 +470,20 @@ fun FullPlayer(ui: UiState, viewModel: PlayerViewModel, onCollapse: () -> Unit) 
     val loop by viewModel.loopMode.collectAsStateWithLifecycle()
     val appSettings by viewModel.settings.collectAsStateWithLifecycle()
     val shownArt = if (artFailed) ui.thumbnailUrl else ui.artworkUrl
-    // Cards are keyed by queue position + song, so the next card is the same composition (with
-    // its picture already loaded) once it becomes the song playing.
+    // Cards are keyed by song (and which copy of it, for a song queued twice), not position, so
+    // the next card is the same composition (with its picture already loaded) once it becomes the
+    // song playing, and moving songs around in the queue doesn't redraw the artwork.
     val songs = queue.songs
+    fun cardKey(pos: Int): String {
+        val id = songs[pos].videoId
+        var n = 0
+        for (i in 0..pos) if (songs[i].videoId == id) n++
+        return "$id#$n"
+    }
     val index = queue.index.takeIf { it in songs.indices && songs[it].videoId == ui.currentId }
-    val stackCurrent = StackCard(if (index != null) "$index:${ui.currentId}" else "solo:${ui.currentId}", shownArt)
+    val stackCurrent = StackCard(if (index != null) cardKey(index) else "solo:${ui.currentId}", shownArt)
     val stackPrevious = index?.let { i ->
-        songs.getOrNull(i - 1)?.let { StackCard("${i - 1}:${it.videoId}", viewModel.artworkUrlFor(it), it.title, it.artist) }
+        songs.getOrNull(i - 1)?.let { StackCard(cardKey(i - 1), viewModel.artworkUrlFor(it), it.title, it.artist) }
     }
     val stackController = remember { ArtworkStackController() }
     val stackNext = if (index == null) {
@@ -490,7 +497,7 @@ fun FullPlayer(ui: UiState, viewModel: PlayerViewModel, onCollapse: () -> Unit) 
                 else -> return@mapNotNull null
             }
             if (pos == index) return@mapNotNull null
-            StackCard("$pos:${songs[pos].videoId}", viewModel.artworkUrlFor(songs[pos]), songs[pos].title, songs[pos].artist)
+            StackCard(cardKey(pos), viewModel.artworkUrlFor(songs[pos]), songs[pos].title, songs[pos].artist)
         }
     }
     val state = V8State(
@@ -724,19 +731,26 @@ private fun V8PortraitContent(
                     .padding(horizontal = contentPadding),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.height(headerTop))
-
-            if (state.showHeader) {
-                V8Header(title = "Now Playing", subtitle = state.subtitle, trailing = videoToggleFor(state, actions))
-            } else {
-                // The video toggle still has a place, on its own.
-                videoToggleFor(state, actions)?.let { toggle ->
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { toggle() }
+            // All the room above the art, from under the status bar down to the art's top edge,
+            // with the header centred in it: the same gap above it as below.
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (state.showHeader) {
+                    // Sits 4dp above the true middle.
+                    Box(Modifier.padding(bottom = 8.dp)) {
+                        V8Header(title = "Now Playing", subtitle = state.subtitle, trailing = videoToggleFor(state, actions))
+                    }
+                } else {
+                    // The video toggle still has a place, on its own.
+                    videoToggleFor(state, actions)?.let { toggle ->
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { toggle() }
+                    }
                 }
             }
-
-            Spacer(Modifier.height(headerToArtwork))
-            Spacer(Modifier.weight(1f))
 
             V8Media(state = state, size = artworkSize, onFullscreen = actions.onFullscreen, onSwipeNext = actions.onSwipeNext, onSwipePrevious = actions.onSwipePrevious)
 
@@ -912,9 +926,11 @@ private fun V8HeaderText(
         verticalArrangement = Arrangement.spacedBy(2.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
+        // The font's extra leading trimmed off the top line and the bottom one, so the block is
+        // just the text and centres by what you see.
         Text(
             text = title,
-            style = TitleMedium,
+            style = TitleMedium.copy(lineHeightStyle = HeaderTrim(top = true)),
             color = SecondaryForeground,
             textAlign = TextAlign.Center,
             maxLines = 1,
@@ -923,7 +939,7 @@ private fun V8HeaderText(
         )
         Text(
             text = subtitle,
-            style = TitleLarge,
+            style = TitleLarge.copy(lineHeightStyle = HeaderTrim(top = false)),
             color = Foreground,
             textAlign = TextAlign.Center,
             maxLines = 1,
@@ -935,6 +951,11 @@ private fun V8HeaderText(
         )
     }
 }
+
+private fun HeaderTrim(top: Boolean) = androidx.compose.ui.text.style.LineHeightStyle(
+    alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+    trim = if (top) androidx.compose.ui.text.style.LineHeightStyle.Trim.FirstLineTop else androidx.compose.ui.text.style.LineHeightStyle.Trim.LastLineBottom,
+)
 
 /** The artwork, or the video in its place while the video is on. Tap the video for full screen. */
 @Composable

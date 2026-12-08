@@ -130,6 +130,11 @@ class LibraryStore(
         s.copy(playlists = s.playlists.map { p -> if (p.id == playlistId) p.copy(songs = p.songs.filterIndexed { i, _ -> i != index }) else p })
     }
 
+    /** Removes the songs at [indices] (positions in the playlist's own order). */
+    fun removeManyFromLocal(playlistId: String, indices: Set<Int>) = mutate { s ->
+        s.copy(playlists = s.playlists.map { p -> if (p.id == playlistId) p.copy(songs = p.songs.filterIndexed { i, _ -> i !in indices }) else p })
+    }
+
     fun renameLocal(playlistId: String, name: String) = mutate { s ->
         s.copy(playlists = s.playlists.map { if (it.id == playlistId) it.copy(name = name) else it })
     }

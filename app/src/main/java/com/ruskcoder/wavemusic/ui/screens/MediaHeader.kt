@@ -532,3 +532,30 @@ fun com.ruskcoder.wavemusic.data.Song.matchesQuery(query: String): Boolean =
 val CarouselGap = 4.dp
 val CarouselPadding = 14.dp
 
+
+/**
+ * Puts [selection] in the page's bar while it's on: the count, a checkbox picking all of
+ * [allKeys], and [onMore] for the picked songs. Picks of rows that went away drop out.
+ */
+@Composable
+fun BindSelectionBar(selection: com.ruskcoder.wavemusic.ui.components.Selection, allKeys: List<Any>, onMore: () -> Unit) {
+    val entry = LocalNavEntry.current ?: return
+    LaunchedEffect(allKeys) { selection.retain(allKeys) }
+    // Read here, not only in the SideEffect (whose reads don't recompose), so the bar follows.
+    val active = selection.active
+    val keys = selection.keys
+    SideEffect {
+        entry.selection = if (active) {
+            com.ruskcoder.wavemusic.ui.nav.SelectionBar(
+                count = keys.size,
+                allPicked = allKeys.isNotEmpty() && keys.containsAll(allKeys),
+                onToggleAll = { selection.toggleAll(allKeys) },
+                onMore = onMore,
+                onExit = selection::exit,
+            )
+        } else {
+            null
+        }
+    }
+    DisposableEffect(Unit) { onDispose { entry.selection = null } }
+}

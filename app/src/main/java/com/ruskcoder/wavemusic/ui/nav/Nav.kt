@@ -117,7 +117,20 @@ class NavEntry(val id: Int, val route: Route) {
     var searchable by mutableStateOf(false)
     /** What's typed in the bar's search field; null while the bar shows the title. */
     var query: String? by mutableStateOf(null)
+    /** The search field's placeholder. */
+    var searchHint by mutableStateOf("Search this playlist")
+    /** Set while the page is picking songs: the bar shows the count and the selection's buttons. */
+    var selection: SelectionBar? by mutableStateOf(null)
 }
+
+/** The bar in multi-select: how many are picked, a pick-all checkbox, and the picked songs' menu. */
+class SelectionBar(
+    val count: Int,
+    val allPicked: Boolean,
+    val onToggleAll: () -> Unit,
+    val onMore: () -> Unit,
+    val onExit: () -> Unit,
+)
 
 @Stable
 class Navigator {

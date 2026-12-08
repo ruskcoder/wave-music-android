@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import com.ruskcoder.wavemusic.ui.components.dragSelect
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -44,6 +45,7 @@ import com.ruskcoder.wavemusic.ui.components.FrostedPage
 import com.ruskcoder.wavemusic.ui.components.Icons
 import com.ruskcoder.wavemusic.ui.components.LoadingState
 import com.ruskcoder.wavemusic.ui.components.SongRow
+import com.ruskcoder.wavemusic.ui.menus.showSongsMenu
 import com.ruskcoder.wavemusic.ui.components.artUrl
 import com.ruskcoder.wavemusic.ui.components.controlTint
 import com.ruskcoder.wavemusic.ui.menus.ExtraAction
@@ -80,11 +82,19 @@ fun LikedSongsScreen(contentPadding: PaddingValues) {
     val art = songs.firstOrNull()?.let { s -> s.thumbnailUrl?.let { Thumbs.square(it, 1080) } ?: s.artUrl() }
     val total = songs.sumOf { it.durationSec }
     BarSort(sort, show = songs.size > 1) { sort = it }
+    // Hold a song to pick several.
+    val selection = com.ruskcoder.wavemusic.ui.components.rememberSelection()
+    val shown = songs.withIndex().filter { it.value.matchesQuery(query) }
+    val shownKeys = remember(shown) { shown.map { "lk-${it.value.videoId}" } }
+    BindSelectionBar(selection, shownKeys) {
+        app.showSongsMenu(shown.filter { "lk-${it.value.videoId}" in selection }.map { it.value }, onDone = selection::exit)
+    }
 
     FrostedPage(art = art) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().pageSearchScroll(search),
+            modifier = Modifier.fillMaxSize().pageSearchScroll(search)
+                .then(Modifier.dragSelect(listState, selection, shownKeys)),
             contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
         ) {
             item(key = "header") {
@@ -117,14 +127,16 @@ fun LikedSongsScreen(contentPadding: PaddingValues) {
                     )
                 }
             }
-            val shown = songs.withIndex().filter { it.value.matchesQuery(query) }
             if (songs.isNotEmpty() && shown.isEmpty()) item(key = "nomatch") { EmptyState(modifier = Modifier.animateItem(), title = "No songs match \"$query\"") }
             items(shown, key = { "lk-${it.value.videoId}" }) { (i, song) ->
+                val key = "lk-${song.videoId}"
                 SongRow(
                     song,
                     modifier = Modifier.animateItem(),
-                    onClick = { app.play(songs, i, "Liked songs") },
+                    onClick = { if (selection.active) selection.toggle(key) else app.play(songs, i, "Liked songs") },
                     onMore = { app.showSongMenu(song) },
+                    selected = if (selection.active) key in selection else null,
+                    onLongClick = { selection.hold(key) },
                 )
             }
             item(key = "end") { Spacer(Modifier.height(24.dp)) }

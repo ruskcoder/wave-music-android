@@ -194,7 +194,10 @@ fun WaveShell(viewModel: PlayerViewModel) {
     // A page with unapplied changes may ask before it's left.
     val requestBack: () -> Unit = {
         val current = navigator.stack.lastOrNull { it.visibility.targetState }
-        if (current?.interceptBack?.invoke() != true) navigator.pop()
+        // Multi-select ends before the page is left.
+        val picking = current?.selection
+        if (picking != null) picking.onExit()
+        else if (current?.interceptBack?.invoke() != true) navigator.pop()
     }
     BackHandler(enabled = navigator.canPop) { requestBack() }
     // From the Search tab (nothing pushed), back goes Home first; from Home it leaves the app.
@@ -606,8 +609,9 @@ private fun RootBar(
 private fun PageBar(entry: NavEntry, hazeState: HazeState, z: Float, onBack: () -> Unit, modifier: Modifier = Modifier) {
     val colors = LocalWaveColors.current
     val searching = entry.query != null
-    // A search field needs the full glass behind it; it fades in with the field.
-    val searchGlass by androidx.compose.animation.core.animateFloatAsState(if (searching) 1f else 0f, label = "searchGlass")
+    val selection = entry.selection
+    // A search field, or the multi-select bar, needs the full glass behind it; it fades in with it.
+    val searchGlass by androidx.compose.animation.core.animateFloatAsState(if (searching || selection != null) 1f else 0f, label = "searchGlass")
     val solid = maxOf(searchGlass, entry.barSolid)
     // Registered when the search opens, so back closes it before leaving the page.
     if (searching) androidx.activity.compose.BackHandler { entry.query = null }
@@ -632,19 +636,34 @@ private fun PageBar(entry: NavEntry, hazeState: HazeState, z: Float, onBack: () 
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconCircle(Icons.ArrowLeft, onClick = { if (searching) entry.query = null else onBack() }, tint = colors.content)
+            IconCircle(
+                Icons.ArrowLeft,
+                onClick = {
+                    when {
+                        selection != null -> selection.onExit()
+                        searching -> entry.query = null
+                        else -> onBack()
+                    }
+                },
+                tint = colors.content,
+            )
             Spacer(Modifier.width(8.dp))
             // Opening the search drops the field in from the top while the title and buttons
             // slide down out of the way; closing sends it back up and they rise into place.
             androidx.compose.animation.AnimatedContent(
-                targetState = searching,
+                // 0 the title, 1 the search field, 2 multi-select.
+                targetState = when {
+                    selection != null -> 2
+                    searching -> 1
+                    else -> 0
+                },
                 transitionSpec = {
                     val spec = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntOffset>(
                         dampingRatio = 0.9f,
                         stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
                     )
                     val fade = androidx.compose.animation.core.tween<Float>(180)
-                    if (targetState) {
+                    if (targetState > initialState) {
                         (androidx.compose.animation.slideInVertically(spec) { -it } + androidx.compose.animation.fadeIn(fade)) togetherWith
                             (androidx.compose.animation.slideOutVertically(spec) { it / 2 } + androidx.compose.animation.fadeOut(fade))
                     } else {
@@ -655,8 +674,22 @@ private fun PageBar(entry: NavEntry, hazeState: HazeState, z: Float, onBack: () 
                 contentAlignment = Alignment.CenterStart,
                 label = "pageBar",
                 modifier = Modifier.weight(1f),
-            ) { open ->
-                if (open) {
+            ) { mode ->
+                val picking = entry.selection
+                if (mode == 2 && picking != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${picking.count} selected",
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.content,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f),
+                        )
+                        com.ruskcoder.wavemusic.ui.components.SelectCheckbox(picking.allPicked, picking.onToggleAll)
+                        IconCircle(Icons.More, onClick = picking.onMore, tint = colors.content)
+                    }
+                } else if (mode == 1) {
                     PageSearchField(entry, Modifier.fillMaxWidth())
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -700,7 +733,7 @@ private fun PageSearchField(entry: NavEntry, modifier: Modifier = Modifier) {
         WaveIcon(Icons.Search, size = 18.dp, tint = colors.contentDim)
         Spacer(Modifier.width(10.dp))
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (text.isEmpty()) Text("Search this playlist", fontSize = 16.sp, color = colors.contentDim, maxLines = 1)
+            if (text.isEmpty()) Text(entry.searchHint, fontSize = 16.sp, color = colors.contentDim, maxLines = 1)
             androidx.compose.foundation.text.BasicTextField(
                 value = text,
                 onValueChange = { entry.query = it },

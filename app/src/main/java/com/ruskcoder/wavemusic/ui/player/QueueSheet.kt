@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import com.ruskcoder.wavemusic.ui.components.dragSelect
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -33,6 +34,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import com.ruskcoder.wavemusic.ui.menus.showSongsMenu
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -170,6 +173,21 @@ fun QueueSheet(controller: QueueController, hazeState: HazeState) {
     // Registered only while open, so it's the newest handler and wins over the player's.
     if (open) BackHandler(onBack = controller::close)
     val shuffled by app.player.shuffled.collectAsStateWithLifecycle()
+    // Hold a song to pick several; then rows drag by their handle and the header has their menu.
+    val selection = com.ruskcoder.wavemusic.ui.components.rememberSelection()
+    // Registered after the sheet's, so back leaves multi-select first.
+    if (open && selection.active) BackHandler(onBack = selection::exit)
+    LaunchedEffect(open) { if (!open) selection.exit() }
+    // Keys follow the song, not its slot (the nth copy of a song keeps the nth key), so shuffling
+    // animates each row to its new place instead of redrawing in place.
+    val keys = remember(queue.songs) {
+        val seen = HashMap<String, Int>()
+        queue.songs.map { s ->
+            val n = seen.merge(s.videoId, 1, Int::plus)!!
+            "q-${s.videoId}-$n"
+        }
+    }
+    LaunchedEffect(keys) { selection.retain(keys) }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
@@ -261,36 +279,66 @@ fun QueueSheet(controller: QueueController, hazeState: HazeState) {
                     Column(Modifier.weight(1f)) {
                         Text("Up next", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = colors.content)
                         val left = (queue.songs.size - queue.index - 1).coerceAtLeast(0)
-                        Text(if (left == 1) "1 song remaining" else "$left songs remaining", fontSize = 13.sp, color = colors.contentDim, maxLines = 1)
+                        Text(
+                            when {
+                                selection.active -> "${selection.keys.size} selected"
+                                left == 1 -> "1 song remaining"
+                                else -> "$left songs remaining"
+                            },
+                            fontSize = 13.sp,
+                            color = colors.contentDim,
+                            maxLines = 1,
+                        )
                     }
-                    // Shuffle toggle: bright when on, dim when off.
-                    com.ruskcoder.wavemusic.ui.components.IconCircle(
-                        Icons.Shuffle,
-                        onClick = app.player::toggleShuffle,
-                        tint = if (shuffled) colors.content else colors.contentDim.copy(alpha = 0.6f),
-                        size = 44.dp,
-                        iconSize = 22.dp,
-                    )
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = selection.active,
+                        transitionSpec = { androidx.compose.animation.fadeIn() togetherWith androidx.compose.animation.fadeOut() },
+                        label = "queueActions",
+                    ) { picking ->
+                        if (picking) {
+                            Row {
+                                // The picked songs' menu, then leave multi-select.
+                                com.ruskcoder.wavemusic.ui.components.IconCircle(
+                                    Icons.More,
+                                    onClick = {
+                                        val picked = keys.withIndex().filter { it.value in selection }.map { it.index }
+                                        app.showSongsMenu(
+                                            picked.mapNotNull { queue.songs.getOrNull(it) },
+                                            listOf(ExtraAction(Icons.Trash, "Remove from queue", destructive = true) { app.player.removeManyFromQueue(picked.toSet()) }),
+                                            onDone = selection::exit,
+                                            queueActions = false,
+                                        )
+                                    },
+                                    tint = colors.content,
+                                    size = 44.dp,
+                                    iconSize = 22.dp,
+                                )
+                                com.ruskcoder.wavemusic.ui.components.IconCircle(Icons.Close, onClick = selection::exit, tint = colors.content, size = 44.dp, iconSize = 22.dp)
+                            }
+                        } else {
+                            // Shuffle toggle: bright when on, dim when off.
+                            com.ruskcoder.wavemusic.ui.components.IconCircle(
+                                Icons.Shuffle,
+                                onClick = app.player::toggleShuffle,
+                                tint = if (shuffled) colors.content else colors.contentDim.copy(alpha = 0.6f),
+                                size = 44.dp,
+                                iconSize = 22.dp,
+                            )
+                        }
+                    }
                 }
             }
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().then(Modifier.dragSelect(listState, selection, keys)),
                 contentPadding = PaddingValues(bottom = 24.dp),
             ) {
-                // Keys follow the song, not its slot (the nth copy of a song keeps the nth key),
-                // so shuffling animates each row to its new place instead of redrawing in place.
-                val keys = run {
-                    val seen = HashMap<String, Int>()
-                    queue.songs.map { s ->
-                        val n = seen.merge(s.videoId, 1, Int::plus)!!
-                        "q-${s.videoId}-$n"
-                    }
-                }
                 itemsIndexed(queue.songs, key = { i, _ -> keys[i] }) { i, song ->
                     ReorderableItem(reorder, key = keys[i]) { dragging ->
                         val lift by androidx.compose.animation.core.animateFloatAsState(if (dragging) 1f else 0f, label = "queueLift")
                         val playing = i == queue.index
+                        val key = keys[i]
+                        val picking = selection.active
                         SongRow(
                             song,
                             modifier = Modifier
@@ -304,7 +352,11 @@ fun QueueSheet(controller: QueueController, hazeState: HazeState) {
                             onSwipeRemove = { app.player.removeFromQueue(i) },
                             // The same song can be queued twice; only the entry playing now is current.
                             current = playing,
-                            onClick = { app.player.playAt(i) },
+                            selected = if (picking) key in selection else null,
+                            onLongClick = { selection.hold(key) },
+                            // Picking, the handle takes the menu button's place.
+                            showMore = !picking,
+                            onClick = { if (picking) selection.toggle(key) else app.player.playAt(i) },
                             onMore = {
                                 val extras = buildList {
                                     if (!playing) {
@@ -313,7 +365,7 @@ fun QueueSheet(controller: QueueController, hazeState: HazeState) {
                                 }
                                 app.showSongMenu(song, extras)
                             },
-                            trailing = {
+                            trailing = if (!picking) null else ({
                                 Box(
                                     Modifier
                                         .size(width = 40.dp, height = 44.dp)
@@ -324,7 +376,7 @@ fun QueueSheet(controller: QueueController, hazeState: HazeState) {
                                 ) {
                                     com.ruskcoder.wavemusic.ui.components.WaveIcon(Icons.Grip, size = 20.dp, tint = colors.contentDim)
                                 }
-                            },
+                            }),
                         )
                     }
                 }

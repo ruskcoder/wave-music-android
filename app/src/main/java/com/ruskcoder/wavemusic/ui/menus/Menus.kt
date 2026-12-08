@@ -1,5 +1,6 @@
 package com.ruskcoder.wavemusic.ui.menus
 
+import androidx.compose.foundation.border
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
@@ -262,6 +263,39 @@ fun MenuHeader(art: String?, title: String, subtitle: String, round: Boolean = f
     val colors = LocalWaveColors.current
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Artwork(art, Modifier.size(56.dp), if (round) CircleShape else RoundedCornerShape(10.dp))
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = colors.content, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotBlank()) Text(subtitle, fontSize = 13.sp, color = colors.contentDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/**
+ * The header for several songs: up to three of their covers stacked like a hand of cards, each
+ * further back turned and shifted a little more, the first song's on top.
+ */
+@Composable
+fun MenuStackHeader(arts: List<String?>, title: String, subtitle: String) {
+    val colors = LocalWaveColors.current
+    // Back to front: (rotation in degrees, x offset, y offset) for each card under the top one.
+    val fan = listOf(Triple(-12f, -5.dp, 2.dp), Triple(9f, 6.dp, -1.dp), Triple(0f, 0.dp, 0.dp))
+    val cards = arts.take(3)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+            // The last card drawn is the first song's, on top.
+            cards.reversed().forEachIndexed { i, art ->
+                val (turn, dx, dy) = fan[fan.size - cards.size + i]
+                Artwork(
+                    art,
+                    Modifier
+                        .size(50.dp)
+                        .offset(dx, dy)
+                        .graphicsLayer { rotationZ = turn },
+                    RoundedCornerShape(9.dp),
+                )
+            }
+        }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = colors.content, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -816,6 +850,47 @@ fun AppController.showSongMenu(song: Song, extras: List<ExtraAction> = emptyList
         }
         MenuRow(Icons.Share, "Share") { menus.dismiss(); share(context, song.title, "https://music.youtube.com/watch?v=${song.videoId}") }
         extras.forEach { e -> MenuRow(e.icon, e.label, destructive = e.destructive) { menus.dismiss(); e.onClick() } }
+    }
+}
+
+/**
+ * The menu for songs picked in multi-select: queue them, add them to a playlist, download them,
+ * plus the page's [extras]. [onDone] runs after any of them (to leave multi-select).
+ */
+fun AppController.showSongsMenu(
+    songs: List<Song>,
+    extras: List<ExtraAction> = emptyList(),
+    onDone: () -> Unit = {},
+    /** Play, play next and add to queue; off for songs already in the queue. */
+    queueActions: Boolean = true,
+) {
+    if (songs.isEmpty()) {
+        toast("No songs selected")
+        return
+    }
+    fun run(action: () -> Unit) {
+        menus.dismiss()
+        action()
+        onDone()
+    }
+    menus.show {
+        val count = if (songs.size == 1) "1 song" else "${songs.size} songs"
+        val subtitle = songs.take(3).joinToString(", ") { it.title }
+        if (songs.size > 1) MenuStackHeader(songs.map { it.artUrl() }, count, subtitle)
+        else MenuHeader(songs.first().artUrl(), count, subtitle)
+        if (queueActions) {
+            MenuRow(Icons.Play, "Play") { run { play(songs, 0, count) } }
+            MenuRow(Icons.ListStart, "Play next") { run { playNext(songs) } }
+            MenuRow(Icons.ListEnd, "Add to queue") { run { addToQueue(songs) } }
+        }
+        MenuRow(Icons.ListPlus, "Add to playlist") { menus.dismiss(); onDone(); showAddToPlaylist(songs) }
+        MenuRow(Icons.Download, "Download") {
+            run {
+                player.getApplication<com.ruskcoder.wavemusic.WaveApp>().downloads.download(songs)
+                toast("Downloading $count")
+            }
+        }
+        extras.forEach { e -> MenuRow(e.icon, e.label, destructive = e.destructive) { run(e.onClick) } }
     }
 }
 
