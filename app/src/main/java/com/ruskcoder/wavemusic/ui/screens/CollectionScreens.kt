@@ -149,15 +149,15 @@ fun LikedSongsScreen(contentPadding: PaddingValues) {
 
 private enum class HistorySource(val label: String) { Phone("On this phone"), Account("YouTube Music") }
 
-/** Recently played songs: those played in Wave, and (signed in) the YouTube Music account's history. */
+/** Wrapped, the year in numbers, and recently played songs: those played in Wave, and (signed in) the YouTube Music account's. */
 @Composable
-fun HistoryScreen(contentPadding: PaddingValues) {
+fun StatsScreen(contentPadding: PaddingValues) {
     val app = LocalApp.current
     val colors = LocalWaveColors.current
     val entries by app.wave.history.entries.collectAsState()
     val signedIn = app.ytm.signedIn
     var source by rememberSaveable { mutableStateOf(HistorySource.Phone) }
-    BindBar("History", null, onMore = {
+    BindBar("Stats", null, onMore = {
         app.menus.show {
             MenuLabel("History")
             MenuRow(Icons.Trash, "Clear history on this phone", destructive = true) {
@@ -169,6 +169,7 @@ fun HistoryScreen(contentPadding: PaddingValues) {
             }
         }
     })
+    val listening by rememberListening()
     val retry = remember { Retry() }
     val account = if (signedIn && source == HistorySource.Account) rememberLoad(source, retry) { app.ytm.history() } else null
 
@@ -177,6 +178,10 @@ fun HistoryScreen(contentPadding: PaddingValues) {
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = contentPadding.calculateTopPadding() + 4.dp, bottom = contentPadding.calculateBottomPadding() + 16.dp),
         ) {
+            // Held back until the top is known, so the list doesn't jump down under a finger.
+            val top = listening ?: return@LazyColumn
+            listening(top, app)
+            item(key = "history") { StatsTitle("History") }
             if (signedIn) {
                 item(key = "chips") {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

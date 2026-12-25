@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.ruskcoder.wavemusic.data.AlbumRef
+import com.ruskcoder.wavemusic.data.ArtistRef
 import com.ruskcoder.wavemusic.data.Song
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +43,17 @@ data class PlayRow(
     val downloaded: Boolean,
     /** Account the play should be reported to; null when history sync was off or signed out. */
     val ytAccount: String?,
+)
+
+/** One listen, read back for stats: a play and any later ones that carried it on. */
+data class Listen(
+    val song: Song,
+    val startedAtMs: Long,
+    val tzOffsetMin: Int,
+    val heardMs: Long,
+    /** Heard for long enough to count as a play. */
+    val counted: Boolean,
+    val queueName: String?,
 )
 
 /** A play that never reached YouTube, to send once there's a connection. */
@@ -171,6 +184,70 @@ class PlayDb(context: Context, private val scope: CoroutineScope) {
                 "INSERT OR IGNORE INTO song_artists(video_id, artist_key, name) VALUES(?,?,?)",
                 arrayOf<Any>(s.videoId, a.id ?: a.name.lowercase(), a.name),
             )
+        }
+    }
+
+    // ---- Reading ---------------------------------------------------------------------------------
+
+    /** The years anything was played in, where it was played, newest first. */
+    suspend fun years(): List<Int> = withContext(serial) {
+        if (closed) return@withContext emptyList()
+        helper.readableDatabase.rawQuery(
+            "SELECT DISTINCT CAST(strftime('%Y', started_at / 1000 + tz_offset_min * 60, 'unixepoch') AS INTEGER) AS y FROM listens WHERE counted = 1 ORDER BY y DESC",
+            null,
+        ).use { c -> buildList { while (c.moveToNext()) add(c.getInt(0)) } }
+    }
+
+    /** Everything played in [year], by the clock where it was played. */
+    suspend fun listensIn(year: Int): List<Listen> {
+        fun utc(y: Int) = java.time.LocalDate.of(y, 1, 1).atStartOfDay().toInstant(java.time.ZoneOffset.UTC).toEpochMilli()
+        val day = 86_400_000L
+        return listens(utc(year) - day, utc(year + 1) + day).filter { it.startedAtMs + it.tzOffsetMin * 60_000L in utc(year) until utc(year + 1) }
+    }
+
+    /** Every listen, counted or not, started from [fromMs] up to [toMs], oldest first. */
+    suspend fun listens(fromMs: Long, toMs: Long): List<Listen> = withContext(serial) {
+        if (closed) return@withContext emptyList()
+        helper.readableDatabase.rawQuery(
+            "SELECT l.video_id, l.started_at, l.tz_offset_min, l.heard_ms, l.counted, s.title, s.artist, s.artists, " +
+                "s.album_id, s.album, s.thumbnail, s.duration_ms, s.is_video, p.queue_name " +
+                "FROM listens l JOIN songs s ON s.video_id=l.video_id JOIN plays p ON p.uid=l.root_uid " +
+                "WHERE l.started_at>=CAST(? AS INTEGER) AND l.started_at<CAST(? AS INTEGER) ORDER BY l.started_at",
+            arrayOf(fromMs.toString(), toMs.toString()),
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    val artists = c.getString(7)?.let { text ->
+                        runCatching {
+                            val a = JSONArray(text)
+                            (0 until a.length()).map { i ->
+                                a.getJSONObject(i).let { ArtistRef(if (it.isNull("id")) null else it.optString("id"), it.getString("name")) }
+                            }
+                        }.getOrNull()
+                    }.orEmpty()
+                    val albumId = c.getString(8)
+                    val album = c.getString(9)
+                    add(
+                        Listen(
+                            song = Song(
+                                videoId = c.getString(0),
+                                title = c.getString(5),
+                                artist = c.getString(6),
+                                durationSec = (c.getLong(11) / 1000).toInt(),
+                                thumbnailUrl = c.getString(10),
+                                artists = artists,
+                                album = if (albumId != null && album != null) AlbumRef(albumId, album) else null,
+                                isVideo = c.getInt(12) == 1,
+                            ),
+                            startedAtMs = c.getLong(1),
+                            tzOffsetMin = c.getInt(2),
+                            heardMs = c.getLong(3),
+                            counted = c.getInt(4) == 1,
+                            queueName = c.getString(13),
+                        ),
+                    )
+                }
+            }
         }
     }
 

@@ -122,6 +122,7 @@ object Icons {
     val SortDescending = LucideR.drawable.lucide_ic_arrow_down_wide_narrow
     val SortAscending = LucideR.drawable.lucide_ic_arrow_up_narrow_wide
     val Timer = LucideR.drawable.lucide_ic_timer
+    val Stats = LucideR.drawable.lucide_ic_chart_no_axes_column
     val TrendingUp = LucideR.drawable.lucide_ic_trending_up
     val Smile = LucideR.drawable.lucide_ic_smile
     val HardDrive = LucideR.drawable.lucide_ic_hard_drive

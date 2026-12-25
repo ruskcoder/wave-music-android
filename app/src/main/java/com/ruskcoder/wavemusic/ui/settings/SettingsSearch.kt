@@ -129,7 +129,7 @@ internal val settingsIndex: List<SettingEntry> = buildList {
     add(SettingEntry("Backup and restore", emptyList(), Icons.DatabaseBackup, Route.Backup, "export import"))
     add(SettingEntry("Developer", emptyList(), Icons.Code, Route.Developer, "debug"))
     add(SettingEntry("What's new", emptyList(), Icons.Info, Route.WhatsNew, "changelog release notes"))
-    add(SettingEntry("History", emptyList(), Icons.History, Route.History, "recently played"))
+    add(SettingEntry("Stats", emptyList(), Icons.Stats, Route.Stats, "wrapped history recently played top songs minutes year"))
 
     page(
         listOf("Appearance"), Route.Appearance, Icons.Palette,

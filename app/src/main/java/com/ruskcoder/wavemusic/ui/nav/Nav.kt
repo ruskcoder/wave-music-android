@@ -50,7 +50,8 @@ sealed interface Route {
     /** A page of YouTube Music shelves, e.g. one mood or genre. */
     data class Browse(val ref: BrowseRef, val title: String) : Route
     data object LikedSongs : Route
-    data object History : Route
+    /** Wrapped and the year's numbers, with the listening history below. */
+    data object Stats : Route
     data object MoodsAndGenres : Route
     data object Charts : Route
     data object Settings : Route

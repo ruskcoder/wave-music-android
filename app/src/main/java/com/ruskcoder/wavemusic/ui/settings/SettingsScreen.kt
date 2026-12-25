@@ -198,12 +198,12 @@ fun SettingsHomeScreen(contentPadding: PaddingValues) {
     val settings by app.player.settings.collectAsStateWithLifecycle()
     val newest = androidx.compose.runtime.remember { com.ruskcoder.wavemusic.data.WhatsNew.entries(context).firstOrNull()?.key }
     val unread = newest != null && settings.whatsNewSeen != newest
-    // What's new and History sit in the page bar, at its right edge.
+    // What's new and Stats sit in the page bar, at its right edge.
     val entry = LocalNavEntry.current
     androidx.compose.runtime.SideEffect {
         entry?.actions = {
             WhatsNewButton(unread) { app.open(Route.WhatsNew) }
-            com.ruskcoder.wavemusic.ui.components.IconCircle(Icons.History, onClick = { app.open(Route.History) }, tint = colors.content)
+            com.ruskcoder.wavemusic.ui.components.IconCircle(Icons.Stats, onClick = { app.open(Route.Stats) }, tint = colors.content)
         }
     }
     androidx.compose.runtime.DisposableEffect(entry) { onDispose { entry?.actions = null } }

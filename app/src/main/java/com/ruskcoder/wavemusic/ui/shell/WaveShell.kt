@@ -518,7 +518,7 @@ private fun Page(entry: NavEntry, contentPadding: PaddingValues) {
         is Route.Grid -> GridScreen(r.ref, r.title, contentPadding)
         is Route.Browse -> com.ruskcoder.wavemusic.ui.screens.BrowseSectionsScreen(r.ref, r.title, contentPadding)
         Route.LikedSongs -> com.ruskcoder.wavemusic.ui.screens.LikedSongsScreen(contentPadding)
-        Route.History -> com.ruskcoder.wavemusic.ui.screens.HistoryScreen(contentPadding)
+        Route.Stats -> com.ruskcoder.wavemusic.ui.screens.StatsScreen(contentPadding)
         Route.MoodsAndGenres -> com.ruskcoder.wavemusic.ui.screens.MoodsScreen(contentPadding)
         Route.Charts -> com.ruskcoder.wavemusic.ui.screens.ChartsScreen(contentPadding)
         Route.Lyrics -> com.ruskcoder.wavemusic.ui.settings.LyricsSettingsScreen(contentPadding)

@@ -49,6 +49,12 @@ object PlayerFactory {
         return ChunkedDataSource.Factory(withUserAgent, CHUNK_BYTES)
     }
 
+    /** [network], keeping what it reads in the player's disk cache and reading back what's there. */
+    fun saving(app: WaveApp): DataSource.Factory = CacheDataSource.Factory()
+        .setCache(app.audioCache)
+        .setUpstreamDataSourceFactory(network(app))
+        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
     /** The player plus the source factory it uses, for building a merged audio + video source. */
     class Built(val player: ExoPlayer, val sources: MediaSource.Factory)
 
